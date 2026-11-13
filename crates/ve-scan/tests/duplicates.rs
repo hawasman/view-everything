@@ -149,6 +149,51 @@ fn staging_narrows_by_size_then_partial_then_full() {
 }
 
 #[test]
+fn among_many_unique_sizes_only_shared_sizes_are_compared() {
+    let tmp = tempfile::tempdir().unwrap();
+    for dir in ["one", "two", "three"] {
+        fs::create_dir(tmp.path().join(dir)).unwrap();
+    }
+    // 300 files each alone at its size, spread over the folders.
+    for i in 0..300 {
+        let dir = ["one", "two", "three"][i % 3];
+        fs::write(tmp.path().join(dir).join(format!("alone-{i}.bin")), body(5, 1000 + i)).unwrap();
+    }
+    // Three copies across folders, two copies in one, and two of one size that differ.
+    for dir in ["one", "two", "three"] {
+        fs::write(tmp.path().join(dir).join("three-copies.bin"), body(1, 5000)).unwrap();
+    }
+    fs::write(tmp.path().join("two/pair-a.bin"), body(2, 7000)).unwrap();
+    fs::write(tmp.path().join("two/pair-b.bin"), body(2, 7000)).unwrap();
+    fs::write(tmp.path().join("one/differs-a.bin"), body(3, 9000)).unwrap();
+    fs::write(tmp.path().join("three/differs-b.bin"), body(4, 9000)).unwrap();
+    // Two names of one file, alone at its size: not a Duplicate, and never read.
+    fs::write(tmp.path().join("one/linked.bin"), body(6, 11000)).unwrap();
+    fs::hard_link(tmp.path().join("one/linked.bin"), tmp.path().join("two/linked.bin")).unwrap();
+
+    let index = scanned(tmp.path());
+    let (groups, stats) = run(&index, &mut HashCache::default());
+    let names = |files: &[ve_core::EntryId]| -> Vec<String> {
+        let index = index.read();
+        let mut names: Vec<String> = files
+            .iter()
+            .map(|&id| index.path(id).strip_prefix(tmp.path()).unwrap().display().to_string())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(groups.len(), 2);
+    assert_eq!((groups[0].size, groups[1].size), (5000, 7000));
+    assert_eq!(
+        names(&groups[0].files),
+        ["one/three-copies.bin", "three/three-copies.bin", "two/three-copies.bin"]
+    );
+    assert_eq!(names(&groups[1].files), ["two/pair-a.bin", "two/pair-b.bin"]);
+    assert_eq!(stats.compared, 7, "only the files sharing a size are compared");
+    assert_eq!(stats.partial_hashed, 7);
+}
+
+#[test]
 fn a_second_run_reuses_the_cache_and_a_changed_file_is_rehashed() {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("a.bin"), body(1, 200_000)).unwrap();
