@@ -475,9 +475,7 @@ impl Engine {
                 return Err(format!("{} is not a Cleanable of rule {}", key.1.display(), key.0));
             }
         }
-        let now = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
-        let plan = plan(chosen, self.shared.cleaner.ages(), now);
-        let clean = start_clean(&self.shared, plan).ok_or("A Clean is already running")?;
+        let clean = self.start_clean_of(chosen)?;
         let shared = self.shared.clone();
         std::thread::Builder::new()
             .name("ve-clean".into())
@@ -487,6 +485,22 @@ impl Engine {
             })
             .map_err(|e| format!("Could not start the Clean: {e}"))?;
         Ok(())
+    }
+
+    /// Runs a Clean, as a Task, of `cleanables` on this thread and answers what it did. Each is
+    /// checked on disk again first, and one the user does not own is skipped: pass the user's own,
+    /// from [`Engine::cleanables`]. Slow: never on a UI thread.
+    pub fn clean_and_wait<'a>(&self, cleanables: impl IntoIterator<Item = &'a Cleanable>) -> Result<Outcome, String> {
+        let outcome = self.start_clean_of(cleanables)?.run();
+        (self.shared.repaint)();
+        Ok(outcome)
+    }
+
+    /// A Clean of `cleanables`, started as a Task with the age limits in force.
+    fn start_clean_of<'a>(&self, cleanables: impl IntoIterator<Item = &'a Cleanable>) -> Result<Clean, String> {
+        let now = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
+        let plan = plan(cleanables, self.shared.cleaner.ages(), now);
+        start_clean(&self.shared, plan).ok_or_else(|| "A Clean is already running".to_owned())
     }
 }
 

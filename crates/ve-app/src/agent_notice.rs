@@ -32,6 +32,12 @@ fn proposal_text(proposal: &Proposal) -> (String, String) {
             if proposal.rows.len() == 1 { "" } else { "s" },
             format::size(proposal.on_disk_size())
         ),
+        Change::Clean => format!(
+            "a Cleanup Plan: removing {} Cleanable{} ({}) permanently",
+            format::count(proposal.rows.len() as u64),
+            if proposal.rows.len() == 1 { "" } else { "s" },
+            format::size(proposal.on_disk_size())
+        ),
     };
     let hours = (proposal.lapses_at - proposal.submitted_at) / 3600;
     (

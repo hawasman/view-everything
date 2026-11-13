@@ -7,11 +7,12 @@
 //! host is told of each new request so the tray can say who asked for what.
 //!
 //! Each Module's tools are in its own module here ([`files`], [`performance`], [`network`],
-//! [`apps`]), and the tools that make and follow Proposals in [`proposals`]. They share what this
-//! one defines: row caps and cursors ([`Page`]) and the [`Refusal`] of a call that cannot be
-//! answered.
+//! [`apps`]; the Files Module's Cleanables in [`cleanables`]), and the tools that make and
+//! follow Proposals in [`proposals`]. They share what this one defines: row caps and cursors
+//! ([`Page`]) and the [`Refusal`] of a call that cannot be answered.
 
 pub mod apps;
+pub mod cleanables;
 pub mod files;
 pub mod network;
 pub mod performance;
@@ -81,7 +82,7 @@ impl Module {
 
     fn has_tool(self, name: &str) -> bool {
         match self {
-            Module::Files => files::Tool::from_name(name).is_some(),
+            Module::Files => files::Tool::from_name(name).is_some() || name == cleanables::NAME,
             Module::Performance => performance::Tool::from_name(name).is_some(),
             Module::Network => network::Tool::from_name(name).is_some(),
             Module::Apps => apps::Tool::from_name(name).is_some(),
@@ -90,23 +91,28 @@ impl Module {
 
     /// Its tools, as `tools/list` describes them.
     pub fn tools(self) -> Vec<ToolInfo> {
+        let tool = |name, description, input_schema| ToolInfo {
+            module: self,
+            permission: Kind::Agent,
+            read_only: true,
+            name,
+            description,
+            input_schema,
+        };
         macro_rules! of {
             ($tool:ty) => {
                 <$tool>::ALL
                     .into_iter()
-                    .map(|t| ToolInfo {
-                        module: self,
-                        permission: Kind::Agent,
-                        read_only: true,
-                        name: t.name(),
-                        description: t.description(),
-                        input_schema: t.input_schema(),
-                    })
-                    .collect()
+                    .map(|t| tool(t.name(), t.description(), t.input_schema()))
+                    .collect::<Vec<_>>()
             };
         }
         match self {
-            Module::Files => of!(files::Tool),
+            Module::Files => {
+                let mut tools = of!(files::Tool);
+                tools.push(tool(cleanables::NAME, cleanables::DESCRIPTION, cleanables::input_schema()));
+                tools
+            }
             Module::Performance => of!(performance::Tool),
             Module::Network => of!(network::Tool),
             Module::Apps => of!(apps::Tool),
@@ -163,6 +169,12 @@ pub enum Reason {
     /// A Proposal names Entries of an Offline Volume, which cannot be changed until it is
     /// mounted again; `paths` says which.
     Offline,
+    /// A Cleanup Plan names Admin only Cleanables, which only the Cleaner's admin step removes;
+    /// `paths` says which.
+    AdminOnly,
+    /// A Cleanup Plan names something that is not a Cleanable the Cleaner holds now; `paths`
+    /// says which.
+    NotCleanable,
     /// The agent has as many Proposals waiting for the user as it may.
     TooManyPending,
     /// No Proposal of this agent has that id (never made, made by another agent, or answered
@@ -184,8 +196,8 @@ pub struct Refusal {
     /// When that code expires, in Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
-    /// The paths the refusal is about, for [`Reason::Remote`], [`Reason::Offline`] and a
-    /// Proposal's [`Reason::BadPath`].
+    /// The paths the refusal is about, for [`Reason::Remote`], [`Reason::Offline`],
+    /// [`Reason::AdminOnly`], [`Reason::NotCleanable`] and a Proposal's [`Reason::BadPath`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
 }
@@ -594,6 +606,7 @@ impl Agents<'_> {
         }
         let engine = self.engine;
         match module {
+            Module::Files if tool == cleanables::NAME => cleanables::answer(engine, arguments),
             Module::Files => files::read(engine, tool, arguments),
             Module::Performance => performance::answer(&engine.perf, tool, arguments, now),
             Module::Network => network::answer(&engine.net, tool, arguments, now),

@@ -1,7 +1,8 @@
 //! The tools agents make and follow Proposals with: `files.propose_trash` submits a list of
-//! Entries to move to the Trash, `files.proposal` reads where one stands. Both need the Agent
-//! proposals Permission on Files, which is approved apart from reading it. Neither changes a
-//! file: only a person applies a Proposal (see [`crate::proposals`]).
+//! Entries to move to the Trash, `files.propose_cleanup` a Cleanup Plan of Cleanables the
+//! Cleaner found, and `files.proposal` reads where one stands. All need the Agent proposals
+//! Permission on Files, which is approved apart from reading it. None changes a file: only a
+//! person applies a Proposal (see [`crate::proposals`]).
 
 use super::{Agent, Module, Reason, Refusal, ToolInfo};
 use crate::Engine;
@@ -14,16 +15,18 @@ use serde_json::{Value, json};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     ProposeTrash,
+    ProposeCleanup,
     Proposal,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 2] = [Tool::ProposeTrash, Tool::Proposal];
+    pub const ALL: [Tool; 3] = [Tool::ProposeTrash, Tool::ProposeCleanup, Tool::Proposal];
 
     /// The name an agent calls it by.
     pub fn name(self) -> &'static str {
         match self {
             Tool::ProposeTrash => "files.propose_trash",
+            Tool::ProposeCleanup => "files.propose_cleanup",
             Tool::Proposal => "files.proposal",
         }
     }
@@ -46,10 +49,18 @@ impl Tool {
                  it, and unanswered it lapses after 24 hours. A folder takes everything in it. Answers the Proposal's id; \
                  files.proposal says where it stands. Proposing needs its own approval, apart from reading Files."
             }
+            Tool::ProposeCleanup => {
+                "Proposes a Cleanup Plan: Cleanables the Cleaner found (files.cleanables lists them), to Clean, with a \
+                 reason the user reads. Clean removes them permanently, bypassing the Trash, or runs the rule's own \
+                 command. Name each by its rule and path as files.cleanables answers them; anything else, and an \
+                 admin_only Cleanable, is refused. It changes nothing: the user reviews the Proposal and applies or \
+                 dismisses it, and unanswered it lapses after 24 hours. Answers the Proposal's id; files.proposal says \
+                 where it stands. Proposing needs its own approval, apart from reading Files."
+            }
             Tool::Proposal => {
                 "Where a Proposal this agent made stands: pending, applied, dismissed or lapsed. Once applied, what moved \
-                 to the Trash, and which rows were dropped because they changed or vanished since they were proposed. \
-                 Read-only."
+                 to the Trash or was cleaned, and which rows were dropped because they changed or vanished since they \
+                 were proposed. Read-only."
             }
         }
     }
@@ -69,10 +80,31 @@ impl Tool {
                 "required": ["paths", "reason"],
                 "additionalProperties": false
             }),
+            Tool::ProposeCleanup => json!({
+                "type": "object",
+                "properties": {
+                    "cleanables": {
+                        "type": "array", "minItems": 1, "maxItems": MAX_ROWS,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "rule": { "type": "string", "description": "The Cleanup Rule, as files.cleanables answers it." },
+                                "path": { "type": "string", "description": "The Cleanable's path, as files.cleanables answers it." }
+                            },
+                            "required": ["rule", "path"],
+                            "additionalProperties": false
+                        },
+                        "description": format!("Cleanables as files.cleanables answers them (at most {MAX_ROWS}).")
+                    },
+                    "reason": { "type": "string", "description": "Why, in a sentence the user reads before deciding." }
+                },
+                "required": ["cleanables", "reason"],
+                "additionalProperties": false
+            }),
             Tool::Proposal => json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "integer", "minimum": 1, "description": "The id files.propose_trash answered." }
+                    "id": { "type": "integer", "minimum": 1, "description": "The id files.propose_trash or files.propose_cleanup answered." }
                 },
                 "required": ["id"],
                 "additionalProperties": false
@@ -105,6 +137,21 @@ struct Propose {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ProposeCleanup {
+    cleanables: Vec<Named>,
+    reason: String,
+}
+
+/// A Cleanable by its rule and path.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Named {
+    rule: String,
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Ask {
     id: u64,
 }
@@ -133,20 +180,31 @@ fn status(proposal: &Proposal) -> Value {
     answer
 }
 
+/// The answer to a Proposal just submitted, saying that `unchanged`.
+fn submitted(proposal: &Proposal, unchanged: &str) -> Value {
+    let mut answer = status(proposal);
+    answer["message"] = json!(format!(
+        "Proposal {id} is waiting for the user to apply it (`ve proposals --apply {id}`) or dismiss it; {unchanged}. \
+         Unanswered, it lapses in {} hours. Ask files.proposal for its status.",
+        LAPSE / 3600,
+        id = proposal.id,
+    ));
+    answer
+}
+
 /// Answers `agent`'s call of `tool` at `now`; the agent's Permission was checked.
 pub(super) fn answer(engine: &Engine, agent: &Agent, tool: Tool, args: Value, now: i64) -> Result<Value, Refusal> {
     match tool {
         Tool::ProposeTrash => {
             let Propose { paths, reason } = arguments(tool, args)?;
             let proposal = engine.proposals().submit_trash(agent, &paths, &reason, now)?;
-            let mut answer = status(&proposal);
-            answer["message"] = json!(format!(
-                "Proposal {id} is waiting for the user to apply it (`ve proposals --apply {id}`) or dismiss it; nothing has \
-                 moved. Unanswered, it lapses in {} hours. Ask files.proposal for its status.",
-                LAPSE / 3600,
-                id = proposal.id,
-            ));
-            Ok(answer)
+            Ok(submitted(&proposal, "nothing has moved"))
+        }
+        Tool::ProposeCleanup => {
+            let ProposeCleanup { cleanables, reason } = arguments(tool, args)?;
+            let keys: Vec<(String, String)> = cleanables.into_iter().map(|n| (n.rule, n.path)).collect();
+            let proposal = engine.proposals().submit_clean(agent, &keys, &reason, now)?;
+            Ok(submitted(&proposal, "nothing has been cleaned"))
         }
         Tool::Proposal => {
             let Ask { id } = arguments(tool, args)?;

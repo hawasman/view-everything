@@ -320,6 +320,7 @@ fn an_agent_is_refused_until_approved_then_answered_in_capped_pages() {
             "files.top",
             "files.locations",
             "files.summary",
+            "files.cleanables",
             "performance.summary",
             "performance.processes",
             "network.interfaces",
@@ -328,6 +329,7 @@ fn an_agent_is_refused_until_approved_then_answered_in_capped_pages() {
             "apps.programs",
             "apps.startup",
             "files.propose_trash",
+            "files.propose_cleanup",
             "files.proposal"
         ]
     );
@@ -338,11 +340,13 @@ fn an_agent_is_refused_until_approved_then_answered_in_capped_pages() {
         .iter()
         .map(|t| t["annotations"]["readOnlyHint"] == true)
         .collect();
-    assert_eq!(read_only.iter().filter(|r| !**r).count(), 1);
-    assert!(
-        !read_only[names.iter().position(|n| *n == "files.propose_trash").unwrap()],
-        "it submits a Proposal"
-    );
+    assert_eq!(read_only.iter().filter(|r| !**r).count(), 2);
+    for proposing in ["files.propose_trash", "files.propose_cleanup"] {
+        assert!(
+            !read_only[names.iter().position(|n| *n == proposing).unwrap()],
+            "{proposing} submits a Proposal"
+        );
+    }
     assert!(
         tools
             .as_array()
@@ -466,6 +470,8 @@ fn with_no_app_running_an_approved_agent_reads_the_saved_index() {
     assert_eq!(refusal(&unread)["reason"], "not_running");
     let unread = mcp.call("apps.programs", json!({}));
     assert_eq!(refusal(&unread)["reason"], "not_running");
+    let unread = mcp.call("files.cleanables", json!({}));
+    assert_eq!(refusal(&unread)["reason"], "not_running", "the Cleaner runs in the app");
     // Proposals are held by the running app.
     let unheld = mcp.call("files.propose_trash", json!({ "paths": ["/w/docs/a.pdf"], "reason": "old" }));
     assert_eq!(refusal(&unheld)["reason"], "not_running");
@@ -901,5 +907,119 @@ fn an_agent_proposes_a_trash_list_the_user_applies_from_the_shell() {
     assert!(fixture.path().join("keep.log").exists());
     let unknown = mcp.call("files.proposal", json!({ "id": 99 }));
     assert_eq!(refusal(&unknown)["reason"], "no_proposal");
+    engine.shutdown();
+}
+
+#[test]
+fn an_agent_proposes_a_cleanup_plan_the_user_cleans_from_the_shell() {
+    let (engine_data, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    // Out of the temp folder, which a Cleanup Rule matches whole.
+    let root = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let mount = root.path().canonicalize().unwrap();
+    let target = |name: &str| mount.join(name).join("target");
+    for name in ["one", "two", "kept"] {
+        fs::create_dir_all(target(name).join("debug")).unwrap();
+        fs::write(mount.join(name).join("Cargo.toml"), "[package]").unwrap();
+        fs::write(target(name).join("debug").join("app"), vec![b'x'; 4096]).unwrap();
+    }
+    let volume = VolumeInfo {
+        mount: mount.clone(),
+        identity: "uuid:fixture".into(),
+        fs_type: "ext4".into(),
+        label: "fixture".into(),
+        removable: false,
+        network: false,
+        read_only: false,
+    };
+    let engine = Engine::start(
+        Config {
+            index_path: Some(engine_data.path().join("index.bin")),
+            mounted: vec![volume.clone()],
+            volumes: vec![volume.clone()],
+            remotes: Vec::new(),
+            intervals: Default::default(),
+            categories: CategoryMap::builtin(),
+            live_helper: false,
+        },
+        Arc::new(|| {}),
+    );
+    wait_for("the first Sync", || {
+        !engine.is_busy() && matches!(engine.shared.status.lock().phase, Phase::Idle)
+    });
+    // The app configures its Cleaner at start.
+    engine
+        .shared
+        .cleaner
+        .configure(None, vec![volume], ve_engine::cleaner::Ages::default());
+    let (engine, socket_path) = host(engine, home.path());
+    let mut mcp = Mcp::start(&socket_path, home.path(), "cleanup-agent");
+    let text_of = |p: PathBuf| p.to_string_lossy().into_owned();
+
+    approve(&mut mcp, "files.cleanables", "Files", &socket_path, home.path());
+    let listed = loop {
+        let listed = answer(&mcp.call("files.cleanables", json!({ "limit": 2 }))).clone();
+        if listed["looking"] == false && listed["total"].as_u64() > Some(0) {
+            break listed;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!((listed["total"].as_u64(), listed["next_cursor"].as_str()), (Some(3), Some("2")));
+    let rest = mcp.call("files.cleanables", json!({ "limit": 2, "cursor": "2" }));
+    assert_eq!(answer(&rest)["rows"].as_array().unwrap().len(), 1);
+    let rule = listed["rows"][0]["rule"].as_str().unwrap().to_owned();
+    let named = |names: &[&str]| -> Value { names.iter().map(|n| json!({ "rule": rule, "path": target(n) })).collect() };
+
+    approve(&mut mcp, "files.propose_cleanup", "Files", &socket_path, home.path());
+    let manifest = text_of(mount.join("one").join("Cargo.toml"));
+    let refused = mcp.call(
+        "files.propose_cleanup",
+        json!({ "cleanables": [{ "rule": rule, "path": manifest }], "reason": "x" }),
+    );
+    assert_eq!(refusal(&refused)["reason"], "not_cleanable", "{refused}");
+    assert_eq!(refusal(&refused)["paths"], json!([manifest]));
+
+    let proposed = mcp.call(
+        "files.propose_cleanup",
+        json!({ "cleanables": named(&["one", "two"]), "reason": "Old build output" }),
+    );
+    let proposed = answer(&proposed);
+    assert_eq!(
+        (proposed["id"].as_u64(), proposed["change"].as_str(), proposed["rows"].as_u64()),
+        (Some(1), Some("clean"), Some(2))
+    );
+    assert!(target("one").exists(), "proposing removes nothing");
+    let listed = ve(&["proposals"], &socket_path, home.path());
+    let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+    assert!(listed.contains("1\tpending\tcleanup-agent\t2\t"), "{listed}");
+    assert!(listed.trim_end().ends_with("\tClean\tOld build output"), "{listed}");
+
+    let declined = ve_answering(&["proposals", "--apply", "1"], "\n", &socket_path, home.path());
+    let printed = String::from_utf8_lossy(&declined.stdout).into_owned();
+    assert!(printed.contains("cannot be restored"), "{printed}");
+    assert!(
+        printed.ends_with("Clean 2 Cleanables? [y/N] Nothing was cleaned; Proposal 1 is still pending.\n"),
+        "{printed}"
+    );
+    assert!(target("one").exists());
+
+    let applied = ve_answering(&["proposals", "--apply", "1"], "y\n", &socket_path, home.path());
+    let printed = String::from_utf8_lossy(&applied.stdout).into_owned();
+    assert!(applied.status.success(), "{printed}{}", String::from_utf8_lossy(&applied.stderr));
+    assert!(
+        printed.starts_with("Proposal 1 from cleanup-agent: Old build output\nTo Clean, 2 Cleanables, "),
+        "{printed}"
+    );
+    assert!(printed.contains(&format!("  {}  (", target("one").display())), "{printed}");
+    assert!(
+        printed.ends_with("Clean 2 Cleanables? [y/N] Cleaned 2 Cleanables.\nProposal 1 is applied.\n"),
+        "{printed}"
+    );
+    assert!(!target("one").exists() && !target("two").exists());
+    assert!(target("kept").exists() && mount.join("one").join("Cargo.toml").exists());
+
+    let status = mcp.call("files.proposal", json!({ "id": 1 }));
+    let status = answer(&status);
+    assert_eq!(status["status"], "applied");
+    assert_eq!(status["outcome"]["cleaned"], json!([target("one"), target("two")]));
     engine.shutdown();
 }
