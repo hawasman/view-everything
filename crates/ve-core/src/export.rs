@@ -7,10 +7,16 @@ use std::io::{self, Write};
 /// time (UTC, ISO 8601; empty when unknown), Category (empty for folders), Owner and Owner kind
 /// (both empty when the Entry has no Owner). Sizes are Filtered Sizes under `filter`, as the
 /// Explorer shows them.
-pub fn write_csv(out: &mut impl Write, index: &Index, filter: &Filter, categories: &CategoryMap, ids: &[EntryId]) -> io::Result<()> {
+pub fn write_csv<'a>(
+    out: &mut impl Write,
+    index: &Index,
+    filter: &Filter,
+    categories: &CategoryMap,
+    ids: impl IntoIterator<Item = &'a EntryId>,
+) -> io::Result<()> {
     out.write_all(HEADER)?;
     let mut names = NameReader::default();
-    for &id in ids.iter().filter(|&&id| index.is_live(id)) {
+    for &id in ids.into_iter().filter(|&&id| index.is_live(id)) {
         let totals = filter.totals(index, id);
         let name = index.name_in(id, &mut names);
         let owner = index.entry_owner(id);
