@@ -37,6 +37,8 @@ pub const MAX_ROWS: usize = crate::agents::MAX_LIMIT;
 pub const MAX_PENDING: usize = 20;
 /// The longest reason kept, in characters.
 pub const MAX_REASON: usize = 500;
+/// How long checking a Cleanup Plan waits for the Cleaner to look at the Index's latest changes.
+const CLEANER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Where a Proposal stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -782,18 +784,13 @@ impl Proposals<'_> {
         if self.engine.is_loading_index() {
             return Err(crate::socket::search::LOADING.to_owned());
         }
-        let found = match proposal.change {
-            Change::Trash => None,
+        let (found, index) = match proposal.change {
+            Change::Trash => (None, self.engine.shared.index.read()),
             Change::Clean => {
-                // Unless something changed, this looks for nothing: the Cleaner answers its last look.
-                cleaner::refresh(&self.engine.shared);
-                if self.engine.shared.cleaner.looking() {
-                    return Err("The Cleaner is still looking for Cleanables; try again once it has finished".to_owned());
-                }
-                Some(self.engine.cleanables())
+                let (found, index) = self.current_cleanables()?;
+                (Some(found), index)
             }
         };
-        let index = self.engine.shared.index.read();
         let (mut keep, mut dropped) = (Vec::new(), Vec::new());
         for row in &proposal.rows {
             match recheck(&index, found.as_ref(), row) {
@@ -806,6 +803,31 @@ impl Proposals<'_> {
         }
         drop(index);
         Ok((Check { proposal, keep, dropped }, found))
+    }
+
+    /// The Cleaner's Cleanables as found in the Index as it is now, with the Index read at that
+    /// generation, so a Cleanup Plan is never checked against an earlier look: one taken before
+    /// a Cleanable grew would let Clean remove what the user was not shown. Waits up to
+    /// [`CLEANER_WAIT`] for the Cleaner to look at the latest changes.
+    fn current_cleanables(&self) -> Result<(Found, parking_lot::RecursiveRwLockReadGuard<'_, Index>), String> {
+        let shared = &self.engine.shared;
+        let deadline = std::time::Instant::now() + CLEANER_WAIT;
+        loop {
+            // Unless something changed, this looks for nothing: the Cleaner answers its last look.
+            cleaner::refresh(shared);
+            let index = shared.index.read();
+            if let Some(found) = shared.cleaner.found_in(index.generation()) {
+                return Ok((found, index));
+            }
+            drop(index);
+            if shared.cleaner.paused() {
+                return Err("The Cleaner's search was cancelled; open the Cleaner to look again, then apply".to_owned());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err("The Cleaner has not looked at the latest changes yet; try again once it has".to_owned());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
     }
 
     /// Applies the pending Proposal `id` at `now`: checks each row again, then changes, as a

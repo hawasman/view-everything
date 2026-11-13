@@ -294,7 +294,8 @@ fn applying_rechecks_each_row_and_runs_the_clean_task_on_the_rest() {
         let folder = index.find_path(&gone).unwrap();
         index.remove(folder);
     }
-    look_again(&engine);
+    // No look_again: checking waits for the Cleaner to look at these changes itself, so the
+    // grown Cleanable is never cleaned on an earlier look's size.
     fs::remove_dir_all(&deleted).unwrap();
 
     let check = engine.proposals().check(id, T0 + 10).unwrap();

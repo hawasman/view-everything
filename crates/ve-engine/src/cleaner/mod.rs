@@ -139,6 +139,13 @@ impl Cleaner {
         self.state.lock().found.clone()
     }
 
+    /// The latest Cleanables if they were found in Index `generation`: None while the Cleaner
+    /// has not looked at that generation yet.
+    pub fn found_in(&self, generation: u64) -> Option<Found> {
+        let state = self.state.lock();
+        (state.seen == Some(generation)).then(|| state.found.clone())
+    }
+
     /// The Cleanup Rules in force, with what was wrong with the others.
     pub fn rules(&self) -> Arc<Rules> {
         self.state.lock().rules.clone()
@@ -295,7 +302,8 @@ fn look(shared: &Arc<Shared>, epoch: u64, volumes: &[VolumeInfo], rules: &[Arc<R
         task.finish(if cancelled {
             TaskOutcome::Cancelled
         } else {
-            TaskOutcome::Done(format!("{} Cleanables found", format::count((own.len() + admin.len()) as u64)))
+            let n = own.len() + admin.len();
+            TaskOutcome::Done(format!("{} {} found", format::count(n as u64), cleanables(n)))
         });
     }
     {
@@ -389,13 +397,15 @@ pub fn start_admin_clean(shared: &Arc<Shared>, plan: Vec<Planned>) -> Option<Cle
     start(shared, plan, true)
 }
 
+/// "Cleanable" for one, "Cleanables" otherwise.
+fn cleanables(n: usize) -> &'static str {
+    if n == 1 { "Cleanable" } else { "Cleanables" }
+}
+
 fn start(shared: &Arc<Shared>, plan: Vec<Planned>, admin: bool) -> Option<Clean> {
     let total = plan.len();
-    let label = if admin {
-        format!("Clean {total} Cleanables as admin")
-    } else {
-        format!("Clean {total} Cleanables")
-    };
+    let what = format!("Clean {} {}", format::count(total as u64), cleanables(total));
+    let label = if admin { format!("{what} as admin") } else { what };
     // A Clean cannot run twice, whichever client started it.
     let task = shared.tasks.begin_alone(TaskKind::Clean, label, false)?;
     task.set_progress(0, Some(total as u64));
