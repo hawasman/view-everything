@@ -16,6 +16,7 @@ mod reconcile;
 pub mod remote;
 pub mod s3;
 mod sftp;
+pub mod ssh;
 mod volumes;
 mod walk;
 pub mod watch;

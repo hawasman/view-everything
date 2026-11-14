@@ -1,7 +1,7 @@
 //! Azure Blob Remotes: a container listed flat with List Blobs (like S3), authorised by the
 //! account key (SharedKey, signed here) or a SAS token; the secret is in the OS keyring.
 
-use crate::remote::Applier;
+use crate::remote::{Applier, Protocol};
 use crate::s3::{Object, agent, entries, forget_secret, read_secret, xml_text};
 use crate::xml::{self, Ev};
 use crate::{Progress, SharedIndex};
@@ -196,6 +196,20 @@ fn secret_of(r: &AzureRemote) -> io::Result<String> {
 /// Brings an Azure Blob Remote's Entries up to date with what its container lists now.
 pub fn sync(index: &SharedIndex, volume: VolumeId, progress: &Progress) -> io::Result<()> {
     sync_with(index, volume, progress, &secret)
+}
+
+impl Protocol for AzureRemote {
+    fn sync(&self, index: &SharedIndex, volume: VolumeId, progress: &Progress) -> io::Result<()> {
+        sync(index, volume, progress)
+    }
+
+    fn check(&self, secret: Option<&str>) -> io::Result<()> {
+        check_remote(self, secret)
+    }
+
+    fn forget_secret(&self) {
+        forget(self);
+    }
 }
 
 /// [`sync`] with `auth` giving the secret (a test double, or the keyring).

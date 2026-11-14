@@ -756,7 +756,7 @@ mod tests {
         let shared = ve_scan::SharedIndex::new(index());
         let remote = ve_core::Remote::new("me@box", tree.to_str().unwrap()).unwrap();
         let id = shared.write().add_remote(&remote);
-        ve_scan::remote::sync_with(ssh.to_str().unwrap(), &shared, id, &ve_scan::Progress::default()).unwrap();
+        ve_scan::ssh::sync_with(ssh.to_str().unwrap(), &shared, id, &ve_scan::Progress::default()).unwrap();
         let before = sum(&index(), None);
         let s = sum(&shared.read(), None);
         let lane = s.volume(&remote.identity()).expect("the Remote has a lane");

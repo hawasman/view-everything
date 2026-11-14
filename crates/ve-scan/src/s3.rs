@@ -2,7 +2,7 @@
 //! and apply the current objects to the Index as folders and files. Read-only: nothing but GET
 //! list requests is ever made. Requests are presigned by `rusty-s3` and sent by blocking `ureq`.
 
-use crate::remote::Applier;
+use crate::remote::{Applier, Protocol};
 use crate::{Progress, SharedIndex};
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 use std::collections::{HashMap, HashSet};
@@ -441,6 +441,22 @@ pub fn sync(index: &SharedIndex, volume: VolumeId, progress: &Progress) -> io::R
     sync_with(index, volume, progress, &|remote| {
         with_system_chain(|chain| chain.credentials(remote, &|| read_secret(&remote.identity())))
     })
+}
+
+impl Protocol for S3Remote {
+    fn sync(&self, index: &SharedIndex, volume: VolumeId, progress: &Progress) -> io::Result<()> {
+        sync(index, volume, progress)
+    }
+
+    fn check(&self, secret: Option<&str>) -> io::Result<()> {
+        check_remote(self, secret)
+    }
+
+    fn forget_secret(&self) {
+        if self.access_key.is_some() {
+            forget_secret(&self.identity());
+        }
+    }
 }
 
 /// [`sync`] with `auth` giving the keys (a test double, or the real chain).
