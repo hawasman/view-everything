@@ -4,6 +4,7 @@
 
 - Windows: the app icon is embedded in `view-everything.exe` and set on the Start menu shortcut and in Add/Remove Programs.
 - Cleaner and Trash dialogs, notifications and Task titles and results say "1 item" and "2 items" instead of "2 item(s)" (#109).
+- Browse, the status strip, the Overview and a Sync's "Entries read" give the same Entry count: the status strip and the Overview no longer count each Location's root as an Entry (#116).
 
 ### Tasks
 - Every Task records who started it, shown on the Work page and in the Inspector. Tasks the app starts on its own (Catch-up, a periodic Sync, a Duplicate search, a Cleaner search) run at the operating system's lowest CPU and disk priority, window open or not; Sync now, Rescan, Clean and Trash run at full speed. [More](docs/guide/live-updates-and-background.md#who-started-a-task)

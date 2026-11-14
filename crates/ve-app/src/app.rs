@@ -1382,7 +1382,7 @@ impl Shell {
             (
                 index.oldest_synced(),
                 index.volumes().filter(|(_, v)| !v.online).count(),
-                index.live_count(),
+                index.entry_count(),
             )
         };
         let synced = last_synced_label(oldest, chrono::Utc::now().timestamp());

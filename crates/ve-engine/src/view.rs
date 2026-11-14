@@ -476,8 +476,9 @@ mod order_tests {
         let (index, root) = big_index(140_000);
         let mut order = FileOrder::default();
         let view = View::compute(&index, "", None, &CategoryMap::builtin(), &mut order);
-        // 140,000 files plus the root folder, which is not listed.
+        // 140,000 files plus the root folder, which is not listed: with no Query, every Entry.
         assert_eq!(view.flat.len(), 140_000);
+        assert_eq!(view.flat.len(), index.entry_count());
         assert!(view.flat.iter().all(|&id| id != root));
         let sizes: Vec<u64> = view.flat.iter().map(|&id| index.on_disk(id)).collect();
         assert!(sizes.windows(2).all(|w| w[0] >= w[1]));
