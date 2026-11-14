@@ -4,7 +4,7 @@ The **Duplicates** page under Files groups files with identical content, largest
 
 ## Using it
 
-1. Open Duplicates in the rail. The search runs in the background as a Task, with progress, and can be cancelled. The title row says how many groups and copies there are and how much space they waste.
+1. Open Duplicates in the rail. The search runs in the background as a Task, with progress, and can be cancelled. The title row says how many groups and copies there are and how much space they waste. While the search is [Paused](live-updates-and-background.md#paused-while-the-machine-is-busy), the title row says so and **Rescan** reads **Run anyway**. The finished Task's Result on Work says how many groups it found.
 2. Click a group. The Inspector lists its copies; click one to keep it.
 3. **Trash others** in the Inspector moves the rest to the Trash after a confirmation. The Index and the groups update. **Open** opens the copy kept, and **Show in Browse** opens Browse at its folder.
 

@@ -233,6 +233,11 @@ impl Tasks {
         self.0.lock().unwrap().running.iter().any(|e| e.info.kind == kind)
     }
 
+    /// Whether a running Task of `kind` is Paused, as its row on the Work page says.
+    pub fn is_paused(&self, kind: TaskKind) -> bool {
+        self.0.lock().unwrap().running.iter().any(|e| e.info.kind == kind && e.info.paused)
+    }
+
     pub fn running_count(&self) -> usize {
         self.0.lock().unwrap().running.len()
     }

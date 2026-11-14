@@ -14,6 +14,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use ve_core::EntryId;
+use ve_engine::tasks::{PAUSED, TaskKind};
 use ve_engine::{Shared, refresh_duplicates, start_hashing};
 
 /// Height of every group row: the list is virtualised, so only the rows in view are built
@@ -179,12 +180,13 @@ impl Shown {
 
 impl DuplicatesPanel {
     /// The page's facts line ("12 groups · 3 GB wasted"), and whether hashing runs. Brings the
-    /// groups up to date first.
+    /// groups up to date first. A Paused search says so rather than that it is looking.
     pub fn facts(&mut self) -> (String, bool) {
         refresh_duplicates(&self.shared);
         self.rebuild();
         if self.shared.hashing_now() {
-            return ("Looking for Duplicates…".to_owned(), true);
+            let line = if self.paused() { PAUSED } else { "Looking for Duplicates…" };
+            return (line.to_owned(), true);
         }
         let skipped = self.shared.duplicates.lock().skipped;
         let wasted: u64 = self.shown.iter().map(Shown::wasted).sum();
@@ -207,7 +209,12 @@ impl DuplicatesPanel {
         (line, false)
     }
 
-    /// Starts the search again.
+    /// Whether the search's Task is Paused because the machine is busy, as Work says.
+    pub fn paused(&self) -> bool {
+        self.shared.tasks.is_paused(TaskKind::DuplicateSearch)
+    }
+
+    /// Starts the search again; a Paused one runs anyway (see [`start_hashing`]).
     pub fn rescan(&self) {
         start_hashing(&self.shared);
     }
@@ -220,25 +227,29 @@ impl Render for DuplicatesPanel {
         self.rebuild();
         let muted = palette(cx).muted;
         let hashing = self.shared.hashing_now();
+        let paused = self.paused();
         let progress = &self.shared.hash_progress;
-        let status = hashing.then(|| {
-            let (done, total) = (progress.done.load(Ordering::Relaxed), progress.total.load(Ordering::Relaxed));
-            if total == 0 {
-                h_flex()
-                    .gap(px(10.))
-                    .items_center()
-                    .child(Spinner::new().with_size(Size::XSmall).color(muted))
-                    .child("Grouping files by size…")
-                    .into_any_element()
+        let (done, total) = (progress.done.load(Ordering::Relaxed), progress.total.load(Ordering::Relaxed));
+        // Paused, the bar keeps its place; before there is one, no spinner claims the search
+        // is working (the facts line says it is Paused).
+        let status = if !hashing || (paused && total == 0) {
+            None
+        } else if total == 0 {
+            let grouping = h_flex()
+                .gap(px(10.))
+                .items_center()
+                .child(Spinner::new().with_size(Size::XSmall).color(muted))
+                .child("Grouping files by size…");
+            Some(grouping.into_any_element())
+        } else {
+            let what = if progress.stage.load(Ordering::Relaxed) == 2 {
+                "files hashed whole"
             } else {
-                let what = if progress.stage.load(Ordering::Relaxed) == 2 {
-                    "files hashed whole"
-                } else {
-                    "file starts and ends compared"
-                };
-                crate::ui::task_progress("dupes-progress", done, Some(total), what, cx).into_any_element()
-            }
-        });
+                "file starts and ends compared"
+            };
+            let bar = crate::ui::task_progress("dupes-progress", done, Some(total), what, cx);
+            Some(bar.into_any_element())
+        };
         v_flex()
             .id("duplicates")
             .size_full()
