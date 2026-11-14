@@ -38,14 +38,14 @@ fn system_trash(path: &Path) -> Result<(), String> {
 }
 
 impl Shared {
-    /// Moves `items` to the trash one by one, as a Task the user started ("Move N item(s) to
+    /// Moves `items` to the trash one by one, as a Task the user started ("Move N items to
     /// the Trash"), so progress is real and one failure leaves the rest moved; then drops what
     /// left the disk from the Index. Blocks until done: call it off the UI thread.
     pub fn move_to_trash(&self, items: Vec<PathBuf>) -> Trashed {
         let total = items.len() as u64;
         let task = self
             .tasks
-            .begin(TaskKind::Trash, format!("Move {total} item(s) to the Trash"), false);
+            .begin(TaskKind::Trash, format!("Move {} to the Trash", crate::format::counted(total, "item")), false);
         task.set_progress(0, Some(total));
         let mover = self.trash_mover.lock().clone();
         // Check the disk first: anything already gone just leaves the Index.
@@ -80,7 +80,7 @@ impl Shared {
             }
         }
         task.finish(match trashed.error() {
-            None => Outcome::Done(format!("Moved {} item(s)", crate::format::count(trashed.moved.len() as u64))),
+            None => Outcome::Done(format!("Moved {}", crate::format::counted(trashed.moved.len() as u64, "item"))),
             Some(e) => Outcome::Failed(e),
         });
         self.trash_moves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

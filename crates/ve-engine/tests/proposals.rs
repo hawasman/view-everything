@@ -307,7 +307,7 @@ fn applying_drops_rows_that_changed_or_vanished_and_moves_the_rest() {
     }
     drop(index);
     let task = &engine.shared.tasks.finished()[0];
-    assert_eq!((task.kind, task.label.as_str()), (TaskKind::Trash, "Move 4 item(s) to the Trash"));
+    assert_eq!((task.kind, task.label.as_str()), (TaskKind::Trash, "Move 4 items to the Trash"));
 
     // The agent reads the outcome; a second answer is refused.
     let read = status(&engine, &claude, id, T0 + 30).unwrap();

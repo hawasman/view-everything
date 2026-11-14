@@ -210,7 +210,7 @@ fn summarize_with(
         generation: index.generation(),
         recent_error,
         categories: totals,
-        entries: index.live_count() as u64,
+        entries: index.entry_count() as u64,
         volumes,
         owners: largest_owners(index, OWNER_LEN),
         largest: largest.into_sorted().into_iter().map(row).collect(),
@@ -672,7 +672,7 @@ mod tests {
         assert_eq!(of(Category::Audio), (300, 2));
         // one.txt and two.txt are one file: 50 bytes, once ("txt" is Document or Other).
         assert_eq!(s.indexed(), 1000 + 300 + 300 + 50);
-        assert_eq!(s.entries, index().live_count() as u64);
+        assert_eq!(s.entries, index().live_count() as u64 - 2);
     }
 
     #[test]

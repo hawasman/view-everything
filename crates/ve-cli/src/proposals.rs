@@ -79,7 +79,7 @@ fn time(at: i64) -> String {
 
 /// "3 items", "1 item".
 fn items(n: usize) -> String {
-    format!("{} item{}", format::count(n as u64), if n == 1 { "" } else { "s" })
+    format::counted(n as u64, "item")
 }
 
 /// `path` for the terminal: a control character in a file name (a newline, an escape

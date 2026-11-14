@@ -928,9 +928,15 @@ impl Index {
         self.parent.len()
     }
 
-    /// Number of Entries currently in the Index.
+    /// Number of Entries currently in the Index, Location roots included.
     pub fn live_count(&self) -> usize {
         self.live
+    }
+
+    /// Number of Entries the user sees: every live Entry but the Location roots, which stand for
+    /// the Locations themselves. Browse lists this many with no Query, and a Sync reads this many.
+    pub fn entry_count(&self) -> usize {
+        self.live - self.volumes().filter(|(_, v)| self.is_live(v.root)).count()
     }
 
     pub fn add_volume(&mut self, mount: &Path, fs_type: &str, identity: &str, meta: EntryMeta, sync: SyncState) -> VolumeId {
@@ -2049,6 +2055,7 @@ mod tests {
         index.remove_children(a, &[x, index.child_named(a, "big").unwrap()]);
         assert_eq!(sorted_names(&index, a), ["back", "y"]);
         assert_eq!(index.live_count(), 7);
+        assert_eq!(index.entry_count(), 6);
         // Removing a folder removes what is beneath it, run and aside alike.
         index.remove(a);
         assert_eq!(sorted_names(&index, root), ["b"]);
