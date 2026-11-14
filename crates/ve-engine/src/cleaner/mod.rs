@@ -443,11 +443,11 @@ impl Clean {
         // destructive Clean unseen is not what the user asked for.
         let failed = outcome.commands.iter().filter(|c| !c.succeeded()).count() + outcome.skipped.len();
         task.finish(if failed == 0 {
-            TaskOutcome::Done(format!("Removed {} item(s)", format::count(outcome.removed.len() as u64)))
+            TaskOutcome::Done(format!("Removed {}", format::counted(outcome.removed.len() as u64, "item")))
         } else if admin {
-            TaskOutcome::Failed(format!("{failed} item(s) not removed"))
+            TaskOutcome::Failed(format!("{} not removed", format::counted(failed as u64, "item")))
         } else {
-            TaskOutcome::Failed(format!("{failed} item(s) skipped or failed"))
+            TaskOutcome::Failed(format!("{} skipped or failed", format::counted(failed as u64, "item")))
         });
         outcome
     }
