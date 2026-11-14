@@ -25,6 +25,7 @@ mod locations;
 mod motion;
 mod network;
 mod performance;
+mod remote_form;
 mod scope;
 mod selection;
 mod settings;
