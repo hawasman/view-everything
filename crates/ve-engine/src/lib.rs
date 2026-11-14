@@ -1279,19 +1279,14 @@ const DUPLICATES_MAX_AGE: Duration = Duration::from_secs(300);
 /// A finished Duplicate search's Result: the groups found, then the files Duplicate Exclusions
 /// left out, if any.
 fn search_result(groups: usize, skipped: u64) -> String {
-    let mut result = match groups {
+    let found = match groups {
         0 => "No Duplicates found".to_owned(),
-        1 => "1 group found".to_owned(),
-        n => format!("{} groups found", format::count(n as u64)),
+        n => format!("{} found", format::counted(n as u64, "group")),
     };
-    if skipped > 0 {
-        result += &format!(
-            ", {} file{} skipped by Duplicate Exclusions",
-            format::count(skipped),
-            if skipped == 1 { "" } else { "s" }
-        );
+    if skipped == 0 {
+        return found;
     }
-    result
+    format!("{found}, {} skipped by Duplicate Exclusions", format::counted(skipped, "file"))
 }
 
 struct HashingDone(Arc<Shared>);
