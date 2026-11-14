@@ -195,8 +195,10 @@ fn run_anyway_resumes_a_paused_task_at_once() {
     seconds(&engine, &load, 95, 1, 40);
     wait_for("a busy machine", || engine.shared.tasks.machine_busy());
     let search = paused_search(&engine);
+    assert!(engine.shared.tasks.is_paused(TaskKind::DuplicateSearch));
 
     engine.shared.tasks.run_anyway(search.id);
+    assert!(!engine.shared.tasks.is_paused(TaskKind::DuplicateSearch));
     wait_for("the search to finish", || {
         finished(&engine, TaskKind::DuplicateSearch, StartedBy::App).is_some()
     });

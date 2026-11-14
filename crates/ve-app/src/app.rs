@@ -44,7 +44,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use ve_core::CategoryMap;
-use ve_engine::tasks::Outcome;
+use ve_engine::tasks::{Outcome, PAUSED, TaskKind};
 use ve_engine::timeline::Moment;
 use ve_engine::view::Focus;
 use ve_engine::{Engine, Phase, last_synced_label};
@@ -1347,12 +1347,22 @@ impl Shell {
                         })
                         .collect()
                 };
-                bar = bar.child(item().min_w_0().child(dot(accent)).child(div().min_w_0().truncate().child(format!(
-                    "{what} {} — {} Entries read, {}s",
-                    names.join(", "),
-                    format::count(progress.entries()),
-                    started.elapsed().as_secs()
-                ))));
+                // A Paused Sync reads nothing: it says why instead of counting.
+                let kind = if *catching_up { TaskKind::CatchUp } else { TaskKind::Sync };
+                let paused = shared.tasks.is_paused(kind);
+                let line = if paused {
+                    format!("{what} {} — {PAUSED}", names.join(", "))
+                } else {
+                    format!(
+                        "{what} {} — {} Entries read, {}s",
+                        names.join(", "),
+                        format::count(progress.entries()),
+                        started.elapsed().as_secs()
+                    )
+                };
+                let colour = if paused { warn } else { accent };
+                let sync = item().min_w_0().child(dot(colour)).child(div().min_w_0().truncate().child(line));
+                bar = bar.child(sync);
             }
             Phase::Idle => {}
         }
@@ -1368,13 +1378,16 @@ impl Shell {
             } else {
                 "Comparing file starts and ends"
             };
-            bar = bar
-                .child(sep())
-                .child(item().min_w_0().child(dot(accent)).child(div().min_w_0().truncate().child(format!(
-                    "{what} for Duplicates — {} of {}",
-                    format::count(done),
-                    format::count(total)
-                ))));
+            // A Paused search reads nothing: it says why instead of counting.
+            let paused = shared.tasks.is_paused(TaskKind::DuplicateSearch);
+            let line = if paused {
+                format!("Duplicate search — {PAUSED}")
+            } else {
+                format!("{what} for Duplicates — {} of {}", format::count(done), format::count(total))
+            };
+            let colour = if paused { warn } else { accent };
+            let search = item().min_w_0().child(dot(colour)).child(div().min_w_0().truncate().child(line));
+            bar = bar.child(sep()).child(search);
         }
         // One look at the Index per frame: three separate read locks queue behind any writer.
         let (oldest, offline, live) = {
@@ -1774,15 +1787,17 @@ impl Shell {
     }
 
     /// The Work block: running Tasks (the first one's progress) and the Locations' health, as
-    /// one button that opens the Work page.
+    /// one button that opens the Work page. A Paused Task is counted and shown as Paused.
     fn work_block(&self, rows: &[locations::Row], now: i64, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let running = self.engine.shared.tasks.running();
         let first = running.first().cloned();
-        let tasks_title = if running.is_empty() {
-            "Tasks".to_owned()
-        } else {
-            format!("Tasks · {} running", running.len())
+        let paused = running.iter().filter(|t| t.paused).count();
+        let tasks_title = match (running.len() - paused, paused) {
+            (0, 0) => "Tasks".to_owned(),
+            (working, 0) => format!("Tasks · {working} running"),
+            (0, waiting) => format!("Tasks · {waiting} Paused"),
+            (working, waiting) => format!("Tasks · {working} running, {waiting} Paused"),
         };
         let (health, tip) = locations::summary(rows, now);
         let colour = match health {
@@ -1798,6 +1813,7 @@ impl Shell {
                     d.child(task_progress("rail-task-progress", t.done, t.total, unit, cx))
                 })
                 .child(div().truncate().child(caption(t.label.clone(), cx)))
+                .when(t.paused, |d| d.child(caption(PAUSED, cx).text_color(p.warning)))
             }))
             .child(
                 v_flex()
@@ -2361,17 +2377,19 @@ impl Shell {
             .child(h_flex().flex_1().min_h_0().gap(px(GAP)).pt(px(GAP)).child(left).child(right))
     }
 
-    /// The Duplicates page: title with the search's facts, Rescan, and the groups; a group opens
-    /// in the Inspector.
+    /// The Duplicates page: title with the search's facts, Rescan (Run anyway while the search
+    /// is Paused), and the groups; a group opens in the Inspector.
     fn duplicates_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = match self.inspected {
             Some(Inspected::Duplicates(first)) => Some(first),
             _ => None,
         };
-        let (facts, hashing) = self.duplicates.update(cx, |d, _| {
+        let ((facts, hashing), paused) = self.duplicates.update(cx, |d, _| {
             d.selected = selected;
-            d.facts()
+            (d.facts(), d.paused())
         });
+        // Rescan of a Paused search runs it anyway, as Work's Run anyway does.
+        let working = hashing && !paused;
         let duplicates = self.duplicates.clone();
         v_flex()
             .size_full()
@@ -2383,9 +2401,9 @@ impl Shell {
                     .gap(px(GAP))
                     .child(title_row("Duplicates", Some(facts), cx).min_w_0())
                     .child(
-                        button("dupes-rescan", "Rescan")
-                            .busy(hashing)
-                            .disabled(hashing.then_some("Hashing is running"))
+                        button("dupes-rescan", if paused { "Run anyway" } else { "Rescan" })
+                            .busy(working)
+                            .disabled(working.then_some("Hashing is running"))
                             .build(cx, move |_, _, cx| {
                                 duplicates.read(cx).rescan();
                                 cx.refresh_windows();
@@ -2868,7 +2886,7 @@ impl Shell {
             kind: "Task",
             tag: Some((tag_label.into(), tone)),
             title: t.label.clone().into(),
-            subtitle: t.paused.then(|| ve_engine::tasks::PAUSED.into()),
+            subtitle: t.paused.then(|| PAUSED.into()),
             facts: vec![
                 fact("Kind", Some(t.kind.name().to_owned())),
                 fact("Started by", Some(t.started_by.who().to_owned())),
