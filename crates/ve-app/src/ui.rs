@@ -87,6 +87,22 @@ pub fn dialog_title(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
+/// The title of the dialog opened last. gpui-kit tells whether a dialog is open, not which, and
+/// `ve ui status` names it.
+static LAST_DIALOG: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+
+/// Notes that the dialog titled `title` is opening; every `open_dialog` and `open_alert_dialog`
+/// call says so first.
+pub fn dialog_opened(title: &'static str) {
+    *LAST_DIALOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(title);
+}
+
+/// The open dialog's title, given whether one is open.
+pub fn open_dialog(open: bool) -> Option<&'static str> {
+    let last = *LAST_DIALOG.lock().unwrap_or_else(|e| e.into_inner());
+    last.filter(|_| open)
+}
+
 /// A group label in a nav rail: `FS_SMALL` muted sentence case, 16px above, 4px below, 10px inset.
 pub fn group_label(text: impl Into<SharedString>, cx: &App) -> Div {
     div()

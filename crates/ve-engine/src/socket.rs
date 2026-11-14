@@ -11,14 +11,15 @@
 //! - a failure: `{"id", "error"}`.
 //!
 //! Methods: `echo` (result: the params), `show` (raises the app's window), `launcher` (opens the
-//! Launcher, or closes it when open), `search` (streams [`search::Row`]s for a
-//! [`search::Search`]; end: `{"count", "last_synced"}`), `launch.match` (streams the Launcher's
-//! [`crate::launch::Match`]es for `{"text"}`; end: `{"count"}`), `tasks` (streams running Tasks'
-//! progress; with `{"follow": true}` until none runs; end: `{}`), the agent methods
-//! `agents.pending`, `agents.approve`, `propose` and one per Module agents read (`files`,
-//! `performance`, `network`, `apps`; see [`agents`]), and the user's Proposal methods
-//! `proposals.list`, `proposals.check`, `proposals.apply` and `proposals.dismiss` (see
-//! [`proposals`]).
+//! Launcher, or closes it when open), `ui` (runs a window command, `{"command", "args"}` as
+//! [`ui::Command::parse`] reads them, in the open window; result: its [`ui::Status`] as JSON),
+//! `search` (streams [`search::Row`]s for a [`search::Search`]; end: `{"count", "last_synced"}`),
+//! `launch.match` (streams the Launcher's [`crate::launch::Match`]es for `{"text"}`; end:
+//! `{"count"}`), `tasks` (streams running Tasks' progress; with `{"follow": true}` until none
+//! runs; end: `{}`), the agent methods `agents.pending`, `agents.approve`, `propose` and one per
+//! Module agents read (`files`, `performance`, `network`, `apps`; see [`agents`]), and the user's
+//! Proposal methods `proposals.list`, `proposals.check`, `proposals.apply` and
+//! `proposals.dismiss` (see [`proposals`]).
 
 mod agents;
 mod proposals;
@@ -28,6 +29,7 @@ mod windows;
 
 use crate::Engine;
 use crate::tasks::{Outcome, TaskInfo};
+use crate::ui;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -352,8 +354,8 @@ fn private_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// Answers connections on `listener` from a background thread for as long as the process
-/// runs, each connection on its own thread.
-pub fn serve(listener: Listener, engine: Arc<Engine>, show: Show) {
+/// runs, each connection on its own thread. `window` runs the `ui` method's commands.
+pub fn serve(listener: Listener, engine: Arc<Engine>, show: Show, window: ui::Handler) {
     #[cfg(unix)]
     std::thread::Builder::new()
         .name("engine socket".into())
@@ -363,11 +365,11 @@ pub fn serve(listener: Listener, engine: Arc<Engine>, show: Show) {
             let listener = listener;
             for stream in listener.inner.incoming() {
                 let Ok(stream) = stream else { continue };
-                let (engine, show) = (engine.clone(), show.clone());
+                let (engine, show, window) = (engine.clone(), show.clone(), window.clone());
                 let _ = std::thread::Builder::new().name("engine client".into()).spawn(move || {
                     let Ok(read) = stream.try_clone() else { return };
                     // A client that hangs up mid-reply is its own business.
-                    let _ = connection(read, stream, &engine, &show);
+                    let _ = connection(read, stream, &engine, &show, &window);
                 });
             }
         })
@@ -385,10 +387,10 @@ pub fn serve(listener: Listener, engine: Arc<Engine>, show: Show) {
                         continue;
                     }
                 };
-                let (engine, show) = (engine.clone(), show.clone());
+                let (engine, show, window) = (engine.clone(), show.clone(), window.clone());
                 let _ = std::thread::Builder::new().name("engine client".into()).spawn(move || {
                     let Ok(read) = stream.try_clone() else { return };
-                    let _ = connection(read, stream, &engine, &show);
+                    let _ = connection(read, stream, &engine, &show, &window);
                 });
             }
         })
@@ -408,10 +410,10 @@ fn read_capped(reader: &mut impl BufRead, line: &mut String) -> io::Result<usize
 }
 
 /// Serves one connection: the handshake, then requests until the client hangs up.
-fn connection(read: impl io::Read, write: impl Write, engine: &Engine, show: &Show) -> io::Result<()> {
+fn connection(read: impl io::Read, write: impl Write, engine: &Engine, show: &Show, window: &ui::Handler) -> io::Result<()> {
     let mut reader = BufReader::new(read);
     let mut out = BufWriter::new(write);
-    match serve_lines(&mut reader, &mut out, engine, show) {
+    match serve_lines(&mut reader, &mut out, engine, show, window) {
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
             send(&mut out, &json!({ "id": null, "error": format!("unreadable request: {e}") }))?;
             out.flush()
@@ -420,7 +422,13 @@ fn connection(read: impl io::Read, write: impl Write, engine: &Engine, show: &Sh
     }
 }
 
-fn serve_lines(reader: &mut impl BufRead, out: &mut BufWriter<impl Write>, engine: &Engine, show: &Show) -> io::Result<()> {
+fn serve_lines(
+    reader: &mut impl BufRead,
+    out: &mut BufWriter<impl Write>,
+    engine: &Engine,
+    show: &Show,
+    window: &ui::Handler,
+) -> io::Result<()> {
     let mut line = String::new();
     if read_capped(reader, &mut line)? == 0 {
         return Ok(());
@@ -469,6 +477,7 @@ fn serve_lines(reader: &mut impl BufRead, out: &mut BufWriter<impl Write>, engin
                 show(Surface::Launcher);
                 send(out, &json!({ "id": id, "result": null }))?;
             }
+            "ui" => answer_ui(out, &id, &params, window)?,
             "launch.match" => answer_launch_match(out, &id, &params, engine)?,
             "search" => answer_search(out, &id, params, engine)?,
             "tasks" => answer_tasks(out, &id, &params, engine)?,
@@ -478,6 +487,23 @@ fn serve_lines(reader: &mut impl BufRead, out: &mut BufWriter<impl Write>, engin
         }
         out.flush()?;
     }
+}
+
+/// Runs a window command in the open window: the parsed command, or why it could not.
+fn answer_ui(out: &mut impl Write, id: &Value, params: &Value, window: &ui::Handler) -> io::Result<()> {
+    let name = params.get("command").and_then(Value::as_str).unwrap_or("");
+    let args: Vec<String> = match params.get("args") {
+        Some(Value::Array(args)) => args.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+        _ => Vec::new(),
+    };
+    let reply = match ui::Command::parse(name, &args) {
+        Err(error) => json!({ "id": id, "error": error }),
+        Ok(command) => match window(command) {
+            Ok(status) => json!({ "id": id, "result": status.to_json() }),
+            Err(error) => json!({ "id": id, "error": error }),
+        },
+    };
+    send(out, &reply)
 }
 
 fn answer_search(out: &mut impl Write, id: &Value, params: Value, engine: &Engine) -> io::Result<()> {

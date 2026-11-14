@@ -150,7 +150,7 @@ fn host(engine: Engine, home: &Path) -> (Arc<Engine>, PathBuf) {
     let Claim::Host(listener) = socket::claim(&path).unwrap() else {
         panic!("nothing else listens there")
     };
-    socket::serve(listener, engine.clone(), Arc::new(|_| {}));
+    socket::serve(listener, engine.clone(), Arc::new(|_| {}), ve_engine::ui::no_window());
     (engine, path)
 }
 
@@ -308,7 +308,7 @@ fn an_agent_is_refused_until_approved_then_answered_in_capped_pages() {
     let Claim::Host(listener) = socket::claim(&socket_path).unwrap() else {
         panic!("nothing else listens there")
     };
-    socket::serve(listener, engine.clone(), Arc::new(|_| {}));
+    socket::serve(listener, engine.clone(), Arc::new(|_| {}), ve_engine::ui::no_window());
     let mut mcp = Mcp::start(&socket_path, home.path(), "test-agent");
 
     let tools = mcp.request("tools/list", json!({}))["result"]["tools"].clone();

@@ -314,6 +314,7 @@ impl CleanerPage {
         let command = admin_command(&paths);
         let items: Vec<Planned> = plan.iter().map(|c| (c.rule.clone(), c.path.clone(), None)).collect();
         let this = cx.entity();
+        crate::ui::dialog_opened("Clean with admin rights?");
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let this = this.clone();
             let items = items.clone();
@@ -398,6 +399,7 @@ impl CleanerPage {
         let commands = plan.iter().filter(|c| c.rule.is_command()).count();
         let this = cx.entity();
         let ages = self.shared.cleaner.ages();
+        crate::ui::dialog_opened("Clean these now?");
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let this = this.clone();
             // Ticked for being old: the age is tested again on disk just before removal.
