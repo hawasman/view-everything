@@ -1,6 +1,6 @@
 //! CSV export of a list of Entries, shared by the app and the CLI.
 
-use crate::{CategoryMap, EntryId, Filter, Index};
+use crate::{CategoryMap, EntryId, Filter, Index, NameReader};
 use std::io::{self, Write};
 
 /// Writes one CSV row per live Entry of `ids`: path, name, Logical Size, On-disk Size, modified
@@ -9,9 +9,10 @@ use std::io::{self, Write};
 /// Explorer shows them.
 pub fn write_csv(out: &mut impl Write, index: &Index, filter: &Filter, categories: &CategoryMap, ids: &[EntryId]) -> io::Result<()> {
     out.write_all(HEADER)?;
+    let mut names = NameReader::default();
     for &id in ids.iter().filter(|&&id| index.is_live(id)) {
         let totals = filter.totals(index, id);
-        let name = index.name(id);
+        let name = index.name_in(id, &mut names);
         let owner = index.entry_owner(id);
         write_entry(
             out,

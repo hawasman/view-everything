@@ -3,6 +3,7 @@ use crate::owner::{Owner, OwnerId};
 use crate::remote::{AzureRemote, FtpRemote, Remote, S3Remote, SshRemote, WebdavRemote};
 use hashbrown::HashTable;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
@@ -147,8 +148,8 @@ const MAGIC: &[u8; 8] = b"VEINDEX\0";
 /// v2 adds Last Synced and capacity per Volume; v3 adds the Volume's identity; v4 adds Remotes; v5 adds creation time;
 /// v6 stores sizes and creation time (in seconds) in 4 bytes per Entry; v7 interns names, keeps
 /// modification time in seconds, stores children as id ranges and only the unpredictable
-/// On-disk Sizes and creation times; v8 adds Owners (ADR-0014).
-const FORMAT_VERSION: u32 = 8;
+/// On-disk Sizes and creation times; v8 adds Owners (ADR-0014); v9 front-codes names (ADR-0017).
+const FORMAT_VERSION: u32 = 9;
 
 /// A time as stored: whole seconds since the Unix epoch, as the bits of an `i64`.
 fn secs(nanos: i64) -> u64 {
@@ -169,61 +170,358 @@ fn predicted_on_disk(is_dir: bool, logical: u64) -> u64 {
     }
 }
 
-/// Every distinct Entry name once; an Entry refers to its name by number.
-#[derive(Serialize, Deserialize)]
-struct Names {
-    /// Where each name starts in `bytes`; one more entry than names.
-    starts: Vec<u32>,
-    bytes: String,
-    /// Name number by name. Only inserting needs it: built by the first [`Names::intern`]
-    /// after a load, dropped by [`Index::idle`].
-    #[serde(skip)]
-    lookup: Option<(RandomState, HashTable<u32>)>,
+/// Names per front-coded block: a block's first name is stored whole, so reading any name
+/// decodes at most this many (ADR-0017).
+const NAME_BLOCK: usize = 16;
+
+/// Appends `value` as LEB128: seven bits a byte, low bits first.
+fn push_length(out: &mut Vec<u8>, mut value: usize) {
+    while value >= 0x80 {
+        out.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
 }
 
-impl Default for Names {
-    fn default() -> Self {
-        Names {
-            starts: vec![0],
-            bytes: String::new(),
-            lookup: None,
+/// Reads a number written by [`push_length`] at `*at`, moving past it.
+#[inline]
+fn read_length(bytes: &[u8], at: &mut usize) -> Option<usize> {
+    let mut value = 0;
+    for shift in [0, 7, 14, 21, 28] {
+        let byte = *bytes.get(*at)?;
+        *at += 1;
+        value |= usize::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
         }
     }
+    None
+}
+
+/// How much of `name`, the `n`th, is left out of the stored text: nothing for a block's first
+/// name, otherwise the prefix it shares with `last`, cut back to a character boundary.
+fn shared_len(n: u32, last: &str, name: &str) -> usize {
+    if n as usize % NAME_BLOCK == 0 {
+        return 0;
+    }
+    let mut shared = last.bytes().zip(name.bytes()).take_while(|(a, b)| a == b).count();
+    while !name.is_char_boundary(shared) {
+        shared -= 1;
+    }
+    shared
+}
+
+/// Records the `n`th name, `shared` of whose `len` bytes are left out: its lengths in `lengths`,
+/// and where its block starts in `blocks` if it begins one. `text` is the stored text so far.
+fn push_lengths(n: u32, shared: usize, len: usize, text: usize, blocks: &mut Vec<(u32, u32)>, lengths: &mut Vec<u8>) {
+    if n as usize % NAME_BLOCK == 0 {
+        let offset = |at: usize| u32::try_from(at).expect("Index name storage exceeds 4 GiB");
+        blocks.push((offset(text), offset(lengths.len())));
+    } else {
+        push_length(lengths, shared);
+    }
+    push_length(lengths, len - shared);
+}
+
+/// A `Vec<u8>` that serde reads and writes as one run of bytes rather than byte by byte. In a
+/// saved Index it is written as a sequence of bytes and a `String` are: a length, then the bytes.
+#[derive(Default)]
+struct Bytes(Vec<u8>);
+
+impl Serialize for Bytes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Bytes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Bytes, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = Bytes;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("bytes")
+            }
+            fn visit_byte_buf<E: serde::de::Error>(self, bytes: Vec<u8>) -> Result<Bytes, E> {
+                Ok(Bytes(bytes))
+            }
+            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Bytes, E> {
+                Ok(Bytes(bytes.to_vec()))
+            }
+        }
+        deserializer.deserialize_byte_buf(Visitor)
+    }
+}
+
+/// Where a name is in a [`NameStore`]: its number, and where its lengths and text start.
+#[derive(Clone, Copy, Default)]
+struct NamePos {
+    n: u32,
+    lengths: usize,
+    text: usize,
+}
+
+/// Every distinct Entry name once, numbered, front-coded in blocks of [`NAME_BLOCK`] (ADR-0017):
+/// a block's first name is stored whole, every other name as the length of the prefix it shares
+/// with the name before it plus the rest. The shared prefix ends on a character boundary, so
+/// `text` is whole strings one after another.
+#[derive(Default, Serialize, Deserialize)]
+struct NameStore {
+    len: u32,
+    /// Where each block starts in `text` and in `lengths`.
+    blocks: Vec<(u32, u32)>,
+    /// Per name, as LEB128: the length of the shared prefix (not for a block's first name), then
+    /// the length of its part of `text`.
+    lengths: Bytes,
+    /// The stored part of every name, in number order.
+    text: String,
+    /// The last name, which the next one is front-coded against; read again after a load.
+    #[serde(skip)]
+    last: Option<String>,
+}
+
+impl NameStore {
+    fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// The first name of the block holding name `n`.
+    fn block_start(&self, n: u32) -> Option<NamePos> {
+        let block = n as usize / NAME_BLOCK;
+        let &(text, lengths) = self.blocks.get(block)?;
+        Some(NamePos {
+            n: (block * NAME_BLOCK) as u32,
+            lengths: lengths as usize,
+            text: text as usize,
+        })
+    }
+
+    /// Decodes the name at `at` over the name before it, which `out` holds from `base` on, and
+    /// moves `at` to the next name. `None` if the store is damaged there.
+    #[inline]
+    fn step(&self, at: &mut NamePos, out: &mut String, base: usize) -> Option<()> {
+        let lengths = &self.lengths.0;
+        let shared = if at.n as usize % NAME_BLOCK == 0 {
+            0
+        } else {
+            read_length(lengths, &mut at.lengths)?
+        };
+        let len = read_length(lengths, &mut at.lengths)?;
+        let rest = self.text.get(at.text..at.text.checked_add(len)?)?;
+        let keep = base.checked_add(shared)?;
+        if !out.is_char_boundary(keep) {
+            return None;
+        }
+        out.truncate(keep);
+        out.push_str(rest);
+        at.text += len;
+        at.n += 1;
+        Some(())
+    }
+
+    /// Decodes name `n` into `out` from `base` on.
+    fn decode(&self, n: u32, out: &mut String, base: usize) -> Option<()> {
+        let mut at = self.block_start(n)?;
+        while at.n <= n {
+            self.step(&mut at, out, base)?;
+        }
+        Some(())
+    }
+
+    /// Appends name `n` to `out`. A damaged store appends nothing.
+    fn push_to(&self, n: u32, out: &mut String) {
+        let base = out.len();
+        if self.decode(n, out, base).is_none() {
+            out.truncate(base);
+        }
+    }
+
+    /// Name `n` as stored, if it is stored whole: a block's first name.
+    fn whole(&self, n: u32) -> Option<&str> {
+        let at = self.block_start(n)?;
+        let mut lengths = at.lengths;
+        let len = read_length(&self.lengths.0, &mut lengths)?;
+        self.text.get(at.text..at.text.checked_add(len)?)
+    }
+
+    /// Name `n`: borrowed when it is a block's first name, decoded otherwise.
+    fn get(&self, n: u32) -> Cow<'_, str> {
+        if n as usize % NAME_BLOCK == 0
+            && let Some(name) = self.whole(n)
+        {
+            return Cow::Borrowed(name);
+        }
+        let mut name = String::new();
+        self.push_to(n, &mut name);
+        Cow::Owned(name)
+    }
+
+    /// Calls `f` with every name in number order, each decoded over the one before.
+    fn for_each(&self, mut f: impl FnMut(u32, &str)) {
+        let mut name = String::new();
+        let mut at = NamePos::default();
+        while at.n < self.len {
+            if at.n as usize % NAME_BLOCK == 0 {
+                match self.block_start(at.n) {
+                    Some(start) => at = start,
+                    None => return,
+                }
+            }
+            let n = at.n;
+            if self.step(&mut at, &mut name, 0).is_none() {
+                return;
+            }
+            f(n, &name);
+        }
+    }
+
+    /// Adds `name` as the next number.
+    fn push(&mut self, name: &str) -> u32 {
+        let n = self.len;
+        let mut last = self.last.take().unwrap_or_default();
+        if last.is_empty() && n as usize % NAME_BLOCK != 0 {
+            // After a load: the name before is read once.
+            self.push_to(n - 1, &mut last);
+        }
+        let shared = shared_len(n, &last, name);
+        push_lengths(n, shared, name.len(), self.text.len(), &mut self.blocks, &mut self.lengths.0);
+        self.text.push_str(&name[shared..]);
+        last.clear();
+        last.push_str(name);
+        self.last = Some(last);
+        self.len = n.checked_add(1).expect("more than 4 billion distinct names");
+        n
+    }
+}
+
+/// Blocks of names a [`NameReader`] keeps decoded.
+const READER_SLOTS: usize = 64;
+
+/// Reads the names of many Entries without allocating for each: it keeps the blocks of names it
+/// decoded last (ADR-0017), so reading Entries in id order decodes each block about once. Use
+/// it with one Index at a time; it starts afresh whenever the Index has changed.
+#[derive(Default)]
+pub struct NameReader {
+    generation: u64,
+    slots: Vec<NameSlot>,
+    /// The name being decoded.
+    name: String,
+}
+
+/// One decoded block: its names one after another, and where each ends.
+struct NameSlot {
+    block: usize,
+    text: String,
+    ends: [usize; NAME_BLOCK],
+}
+
+impl NameReader {
+    fn read(&mut self, store: &NameStore, generation: u64, n: u32) -> &str {
+        if self.slots.is_empty() {
+            self.slots = (0..READER_SLOTS)
+                .map(|_| NameSlot {
+                    block: usize::MAX,
+                    text: String::new(),
+                    ends: [0; NAME_BLOCK],
+                })
+                .collect();
+        } else if self.generation != generation {
+            self.slots.iter_mut().for_each(|slot| slot.block = usize::MAX);
+        }
+        self.generation = generation;
+        let block = n as usize / NAME_BLOCK;
+        let first = block * NAME_BLOCK;
+        let slot = &mut self.slots[block % READER_SLOTS];
+        if slot.block != block {
+            slot.block = block;
+            slot.text.clear();
+            slot.ends = [0; NAME_BLOCK];
+            let end = (first + NAME_BLOCK).min(store.len());
+            if let Some(mut at) = store.block_start(first as u32) {
+                while (at.n as usize) < end && store.step(&mut at, &mut self.name, 0).is_some() {
+                    slot.text.push_str(&self.name);
+                    slot.ends[at.n as usize - 1 - first] = slot.text.len();
+                }
+            }
+        }
+        let i = n as usize - first;
+        let start = if i == 0 { 0 } else { slot.ends[i - 1] };
+        slot.text.get(start..slot.ends[i]).unwrap_or("")
+    }
+}
+
+/// A name's hash as [`Names::lookup`] keeps it (32 bits), widened for the table to read.
+fn spread(hash: u32) -> u64 {
+    (u64::from(hash) << 32) | u64::from(hash)
+}
+
+/// The names of an Index, with what interning a name needs.
+#[derive(Default, Serialize, Deserialize)]
+struct Names {
+    store: NameStore,
+    /// Hash and number by name. Only inserting needs it: built by the first [`Names::intern`]
+    /// after a load, dropped by [`Index::idle`]. The hash is kept so that growing the table
+    /// decodes no names.
+    #[serde(skip)]
+    lookup: Option<(RandomState, HashTable<(u32, u32)>)>,
+    /// Where a name met in `lookup` is decoded to compare it.
+    #[serde(skip)]
+    scratch: String,
 }
 
 impl Names {
-    #[inline]
-    fn get(&self, n: u32) -> &str {
-        &self.bytes[self.starts[n as usize] as usize..self.starts[n as usize + 1] as usize]
-    }
-
     fn len(&self) -> usize {
-        self.starts.len() - 1
+        self.store.len()
     }
 
     /// The number of `name`, adding it if new.
     fn intern(&mut self, name: &str) -> u32 {
-        let Names { starts, bytes, lookup } = self;
-        let get = |n: u32| &bytes[starts[n as usize] as usize..starts[n as usize + 1] as usize];
+        let Names { store, lookup, scratch } = self;
         let (state, table) = lookup.get_or_insert_with(|| {
             let state = RandomState::new();
-            let mut table = HashTable::with_capacity(starts.len() - 1);
-            for n in 0..starts.len() as u32 - 1 {
-                table.insert_unique(state.hash_one(get(n)), n, |&m| state.hash_one(get(m)));
-            }
+            let mut table = HashTable::with_capacity(store.len());
+            store.for_each(|n, name| {
+                let hash = state.hash_one(name) as u32;
+                table.insert_unique(spread(hash), (hash, n), |&(h, _)| spread(h));
+            });
             (state, table)
         });
-        let hash = state.hash_one(name);
-        match table.entry(hash, |&n| get(n) == name, |&m| state.hash_one(get(m))) {
-            hashbrown::hash_table::Entry::Occupied(e) => *e.get(),
+        let hash = state.hash_one(name) as u32;
+        let same = |&(h, n): &(u32, u32)| {
+            if h != hash {
+                return false;
+            }
+            scratch.clear();
+            store.push_to(n, scratch);
+            scratch.as_str() == name
+        };
+        match table.entry(spread(hash), same, |&(h, _)| spread(h)) {
+            hashbrown::hash_table::Entry::Occupied(e) => e.get().1,
             hashbrown::hash_table::Entry::Vacant(e) => {
-                let n = u32::try_from(starts.len() - 1).expect("more than 4 billion distinct names");
-                bytes.push_str(name);
-                starts.push(u32::try_from(bytes.len()).expect("Index name storage exceeds 4 GiB"));
-                e.insert(n);
+                let n = store.push(name);
+                e.insert((hash, n));
                 n
             }
         }
+    }
+}
+
+/// Names as formats 7 and 8 stored them: every distinct name whole, one after another.
+#[derive(Serialize, Deserialize)]
+struct OldNames {
+    /// Where each name starts in `bytes`; one more entry than names.
+    starts: Vec<u32>,
+    bytes: String,
+}
+
+impl From<OldNames> for Names {
+    /// Front-codes the names in number order, so every Entry keeps its name number.
+    fn from(old: OldNames) -> Names {
+        let mut names = Names::default();
+        for w in old.starts.windows(2) {
+            names.store.push(old.bytes.get(w[0] as usize..w[1] as usize).unwrap_or(""));
+        }
+        names
     }
 }
 
@@ -269,9 +567,10 @@ pub struct Index {
     owners_stale: bool,
 }
 
-/// The format 7 layout: format 8 without Owners. Its columns move over as they are.
+/// The format 8 layout (v0.3.0-rc.1): format 9 with every name stored whole. Its columns move
+/// over as they are; the names are front-coded once, keeping their numbers.
 #[derive(Serialize, Deserialize)]
-struct IndexV7 {
+struct IndexV8 {
     parent: Vec<u32>,
     name: Vec<u32>,
     flags: Vec<u8>,
@@ -283,15 +582,15 @@ struct IndexV7 {
     dirs: Rank,
     child_first: Vec<u32>,
     child_count: Vec<u32>,
-    names: Names,
+    names: OldNames,
     volumes: Vec<Option<Volume>>,
     live: usize,
+    owner: SparseColumn,
+    owners: Vec<Owner>,
 }
 
-impl From<IndexV7> for Index {
-    fn from(old: IndexV7) -> Index {
-        let mut owner = SparseColumn::default();
-        (0..old.parent.len()).for_each(|_| owner.push(None));
+impl From<IndexV8> for Index {
+    fn from(old: IndexV8) -> Index {
         Index {
             parent: old.parent,
             name: old.name,
@@ -305,13 +604,57 @@ impl From<IndexV7> for Index {
             child_first: old.child_first,
             child_count: old.child_count,
             extra_children: HashMap::new(),
+            names: Names::from(old.names),
+            volumes: old.volumes,
+            live: old.live,
+            owner: old.owner,
+            owners: old.owners,
+            generation: 0,
+            owners_stale: false,
+        }
+    }
+}
+
+/// The format 7 layout: format 8 without Owners.
+#[derive(Serialize, Deserialize)]
+struct IndexV7 {
+    parent: Vec<u32>,
+    name: Vec<u32>,
+    flags: Vec<u8>,
+    logical: U64Column,
+    on_disk: SparseColumn,
+    modified: U64Column,
+    created: SparseColumn,
+    key: U64Column,
+    dirs: Rank,
+    child_first: Vec<u32>,
+    child_count: Vec<u32>,
+    names: OldNames,
+    volumes: Vec<Option<Volume>>,
+    live: usize,
+}
+
+impl From<IndexV7> for IndexV8 {
+    fn from(old: IndexV7) -> IndexV8 {
+        let mut owner = SparseColumn::default();
+        (0..old.parent.len()).for_each(|_| owner.push(None));
+        IndexV8 {
+            parent: old.parent,
+            name: old.name,
+            flags: old.flags,
+            logical: old.logical,
+            on_disk: old.on_disk,
+            modified: old.modified,
+            created: old.created,
+            key: old.key,
+            dirs: old.dirs,
+            child_first: old.child_first,
+            child_count: old.child_count,
             names: old.names,
             volumes: old.volumes,
             live: old.live,
             owner,
             owners: Vec::new(),
-            generation: 0,
-            owners_stale: true,
         }
     }
 }
@@ -785,9 +1128,11 @@ impl Index {
             self.child_first.shrink_to_fit();
             self.child_count.shrink_to_fit();
         }
-        if grown(self.names.bytes.len(), self.names.bytes.capacity()) {
-            self.names.starts.shrink_to_fit();
-            self.names.bytes.shrink_to_fit();
+        let store = &mut self.names.store;
+        if grown(store.text.len(), store.text.capacity()) {
+            store.blocks.shrink_to_fit();
+            store.lengths.0.shrink_to_fit();
+            store.text.shrink_to_fit();
         }
         self.extra_children.shrink_to_fit();
     }
@@ -807,21 +1152,36 @@ impl Index {
         self.flags[id.index()] & HARDLINK != 0
     }
 
+    /// An Entry's name. Names are stored front-coded (ADR-0017), so most are decoded into a new
+    /// `String`; to read the names of many Entries, use [`Index::name_in`] or
+    /// [`Index::push_name`], which allocate nothing per name.
     #[inline]
-    pub fn name(&self, id: EntryId) -> &str {
-        self.names.get(self.name[id.index()])
+    pub fn name(&self, id: EntryId) -> Cow<'_, str> {
+        self.names.store.get(self.name[id.index()])
+    }
+
+    /// An Entry's name, decoded through `reader`, which keeps what it decoded for the next call.
+    #[inline]
+    pub fn name_in<'r>(&self, id: EntryId, reader: &'r mut NameReader) -> &'r str {
+        reader.read(&self.names.store, self.generation, self.name[id.index()])
+    }
+
+    /// Appends an Entry's name to `out`.
+    #[inline]
+    pub fn push_name(&self, id: EntryId, out: &mut String) {
+        self.names.store.push_to(self.name[id.index()], out);
     }
 
     /// What to show for `id`: its name, except that the root of a Remote Location the user named
     /// shows that name in place of its address. The path of the Entry is unchanged.
-    pub fn display_name(&self, id: EntryId) -> &str {
+    pub fn display_name(&self, id: EntryId) -> Cow<'_, str> {
         if self.parent(id).is_none()
             && let Some(name) = self
                 .volume_with_root(id)
                 .and_then(|v| self.volume(v))
                 .and_then(|v| v.name.as_deref())
         {
-            return name;
+            return Cow::Borrowed(name);
         }
         self.name(id)
     }
@@ -917,7 +1277,12 @@ impl Index {
     }
 
     pub fn child_named(&self, dir: EntryId, name: &str) -> Option<EntryId> {
-        self.children(dir).find(|&c| self.name(c) == name)
+        let mut child = String::new();
+        self.children(dir).find(|&c| {
+            child.clear();
+            self.push_name(c, &mut child);
+            child == name
+        })
     }
 
     /// Replaces the Owners of the Location (or folder) `root`: every Owner root beneath it is
@@ -1010,9 +1375,9 @@ impl Index {
             self.write_match_path(id, &mut path, &mut chain);
             return PathBuf::from(path);
         }
-        let mut path = PathBuf::from(self.name(current));
+        let mut path = PathBuf::from(&*self.name(current));
         for &component in chain.iter().rev().skip(1) {
-            path.push(self.name(component));
+            path.push(&*self.name(component));
         }
         path
     }
@@ -1029,12 +1394,16 @@ impl Index {
             current = parent;
         }
         let (root, rest) = chain.split_last().expect("chain holds at least the Entry");
-        out.extend(self.name(*root).chars().map(|c| if c == '\\' { '/' } else { c }));
+        self.push_name(*root, out);
+        // A Windows root such as `C:\` is written with `/` too.
+        while let Some(at) = out.find('\\') {
+            out.replace_range(at..at + 1, "/");
+        }
         for &component in rest.iter().rev() {
             if !out.ends_with('/') {
                 out.push('/');
             }
-            out.push_str(self.name(component));
+            self.push_name(component, out);
         }
     }
 
@@ -1068,13 +1437,13 @@ impl Index {
                 out.volumes.push(None);
                 continue;
             };
-            let root = out.push(NO_PARENT, self.name(volume.root), self.meta(volume.root));
+            let root = out.push(NO_PARENT, &self.name(volume.root), self.meta(volume.root));
             carry(volume.root, root, &mut roots);
             out.volumes.push(Some(Volume { root, ..volume.clone() }));
             let mut stack = vec![(volume.root, root)];
             while let Some((old, new)) = stack.pop() {
                 for child in self.children(old) {
-                    let copy = out.insert(new, self.name(child), self.meta(child));
+                    let copy = out.insert(new, &self.name(child), self.meta(child));
                     carry(child, copy, &mut roots);
                     if self.is_dir(child) {
                         stack.push((child, copy));
@@ -1169,7 +1538,8 @@ impl Index {
         let version = u32::from_le_bytes(version);
         let mut index: Index = match version {
             FORMAT_VERSION => bincode::deserialize_from(input),
-            7 => bincode::deserialize_from::<_, IndexV7>(input).map(Index::from),
+            8 => bincode::deserialize_from::<_, IndexV8>(input).map(Index::from),
+            7 => bincode::deserialize_from::<_, IndexV7>(input).map(|v7| Index::from(IndexV8::from(v7))),
             6 => bincode::deserialize_from::<_, IndexV6>(input).map(Index::from),
             5 => bincode::deserialize_from::<_, IndexV5>(input).map(|v5| Index::from(IndexV6::from(v5))),
             // Older layouts are not migrated: the Index is cheap to rebuild by a scan.
@@ -1256,12 +1626,6 @@ impl Serialize for SaveView<'_> {
             }
         }
         let name = rows.clone().map(|o| new_name[ix.name[o] as usize]);
-        let name_starts = std::iter::once(0u32).chain(name_order.iter().scan(0u32, |end, &old| {
-            *end += ix.names.get(old).len() as u32;
-            Some(*end)
-        }));
-        let name_bytes: usize = name_order.iter().map(|&old| ix.names.get(old).len()).sum();
-        let names = name_order.iter().flat_map(|&old| ix.names.get(old).bytes());
 
         let mut dirs = Rank::default();
         rows.clone().for_each(|o| dirs.push(ix.dirs.contains(o)));
@@ -1301,9 +1665,9 @@ impl Serialize for SaveView<'_> {
         s.serialize_field(
             "names",
             &NamesView {
-                starts: Seq::new(name_order.len() + 1, name_starts),
-                // A String serialises as its length and bytes, as a sequence of bytes does.
-                bytes: Seq::new(name_bytes, names),
+                store: &ix.names.store,
+                generation: ix.generation,
+                order: &name_order,
             },
         )?;
         s.serialize_field("volumes", &self.volumes)?;
@@ -1314,11 +1678,62 @@ impl Serialize for SaveView<'_> {
     }
 }
 
-/// Serialises as a [`Names`] would.
-#[derive(Serialize)]
-struct NamesView<S, B> {
-    starts: S,
-    bytes: B,
+/// Serialises as the [`Names`] of a compacted copy would: the names `order` (old numbers, in
+/// new number order), front-coded afresh. Their lengths are coded first, about two bytes a
+/// name; their text is decoded again while it is written, so no second copy of it is made.
+struct NamesView<'a> {
+    store: &'a NameStore,
+    generation: u64,
+    order: &'a [u32],
+}
+
+impl Serialize for NamesView<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut reader = NameReader::default();
+        let mut last = String::new();
+        let (mut blocks, mut lengths, mut text) = (Vec::new(), Vec::new(), 0);
+        for (n, &old) in self.order.iter().enumerate() {
+            let name = reader.read(self.store, self.generation, old);
+            let shared = shared_len(n as u32, &last, name);
+            push_lengths(n as u32, shared, name.len(), text, &mut blocks, &mut lengths);
+            text += name.len() - shared;
+            last.clear();
+            last.push_str(name);
+        }
+        let mut s = serializer.serialize_struct("NameStore", 4)?;
+        s.serialize_field("len", &(self.order.len() as u32))?;
+        s.serialize_field("blocks", &blocks)?;
+        s.serialize_field("lengths", &Bytes(lengths))?;
+        s.serialize_field("text", &NameText { view: self, len: text })?;
+        s.end()
+    }
+}
+
+/// The text of a [`NamesView`]: a `String` serialises as its length and bytes, as a sequence of
+/// bytes does.
+struct NameText<'a> {
+    view: &'a NamesView<'a>,
+    len: usize,
+}
+
+impl Serialize for NameText<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let NamesView { store, generation, order } = *self.view;
+        let mut seq = serializer.serialize_seq(Some(self.len))?;
+        let mut reader = NameReader::default();
+        let mut last = String::new();
+        for (n, &old) in order.iter().enumerate() {
+            let name = reader.read(store, generation, old);
+            for byte in name[shared_len(n as u32, &last, name)..].bytes() {
+                seq.serialize_element(&byte)?;
+            }
+            last.clear();
+            last.push_str(name);
+        }
+        seq.end()
+    }
 }
 
 #[cfg(test)]
@@ -1403,7 +1818,7 @@ mod tests {
             old.parent.push(index.parent(id).map_or(NO_PARENT, |p| p.0));
             old.name_start.push(old.names.len() as u32);
             old.name_len.push(index.name(id).len() as u16);
-            old.names.push_str(index.name(id));
+            old.names.push_str(&index.name(id));
             old.flags.push(index.flags[i]);
             match index.folder_slot(id) {
                 Some(slot) => {
@@ -1537,7 +1952,7 @@ mod tests {
     }
 
     fn sorted_names(index: &Index, dir: EntryId) -> Vec<String> {
-        let mut names: Vec<String> = index.children(dir).map(|c| index.name(c).to_owned()).collect();
+        let mut names: Vec<String> = index.children(dir).map(|c| index.name(c).into_owned()).collect();
         names.sort();
         names
     }
@@ -1724,11 +2139,7 @@ mod tests {
             dirs: index.dirs.clone(),
             child_first: index.child_first.clone(),
             child_count: index.child_count.clone(),
-            names: Names {
-                starts: index.names.starts.clone(),
-                bytes: index.names.bytes.clone(),
-                lookup: None,
-            },
+            names: old_names(&index),
             volumes: index.volumes.clone(),
             live: index.live,
         };
@@ -1739,5 +2150,135 @@ mod tests {
             bincode::serialize(&loaded.save_view()).unwrap(),
             bincode::serialize(&index.save_view()).unwrap()
         );
+    }
+
+    /// `index`'s names stored whole, as formats 7 and 8 stored them.
+    fn old_names(index: &Index) -> OldNames {
+        let mut old = OldNames {
+            starts: vec![0],
+            bytes: String::new(),
+        };
+        index.names.store.for_each(|_, name| {
+            old.bytes.push_str(name);
+            old.starts.push(old.bytes.len() as u32);
+        });
+        old
+    }
+
+    /// Names front-coding has to get right: runs with shared prefixes across several blocks,
+    /// prefixes that end inside a character, unicode, an empty name, and names whose lengths
+    /// take more than one byte.
+    fn awkward_names() -> Vec<String> {
+        let long = "x".repeat(20_000);
+        let mut names: Vec<String> = (0..40).map(|i| format!("IMG_2024{i:04}.jpg")).collect();
+        names.extend([
+            "é-accent".to_owned(),
+            "è-accent".to_owned(),
+            "日本語のファイル.txt".to_owned(),
+            "日本語のフォルダ".to_owned(),
+            String::new(),
+            "unrelated".to_owned(),
+            "🦀 crab".to_owned(),
+            "🦀 crab 2".to_owned(),
+            format!("{long}-a"),
+            format!("{long}-b"),
+            "z".repeat(200),
+            "q".to_owned(),
+        ]);
+        names
+    }
+
+    /// Reads every name of `ids` back each way, last first, so most reads start a block afresh.
+    fn assert_names(index: &Index, ids: &[EntryId], names: &[String]) {
+        let mut reader = NameReader::default();
+        for (&id, name) in ids.iter().zip(names).rev() {
+            assert_eq!(index.name(id), name.as_str());
+            assert_eq!(index.name_in(id, &mut reader), name.as_str());
+            let mut out = String::from("before/");
+            index.push_name(id, &mut out);
+            assert_eq!(out, format!("before/{name}"));
+        }
+    }
+
+    #[test]
+    fn front_coded_names_read_back_every_way_and_survive_a_save() {
+        let names = awkward_names();
+        let mut index = Index::new();
+        let v = index.add_volume(Path::new("/v"), "ext4", "uuid", meta(true, 0), SyncState::Walk);
+        let root = index.volume(v).unwrap().root;
+        let ids: Vec<EntryId> = names.iter().map(|n| index.insert(root, n, meta(false, 1))).collect();
+        assert_names(&index, &ids, &names);
+        assert_eq!(index.names.len(), names.len() + 1);
+        let whole: usize = names.iter().map(String::len).sum();
+        assert!(index.names.store.text.len() + 19_000 < whole, "shared prefixes are stored once");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.bin");
+        index.save(&path).unwrap();
+        let mut back = Index::load(&path).unwrap();
+        let root = back.find_path(Path::new("/v")).unwrap();
+        let ids: Vec<EntryId> = names.iter().map(|n| back.child_named(root, n).unwrap()).collect();
+        assert_names(&back, &ids, &names);
+
+        // Names added after a load continue the last block, coded against a name read back.
+        let mut more = vec![String::from("IMG_20240040.jpg"), "IMG_20240003.jpg".into(), "日本語".into()];
+        let before = back.names.len();
+        let more_ids: Vec<EntryId> = more.iter().map(|n| back.insert(root, n, meta(false, 2))).collect();
+        assert_eq!(back.names.len(), before + 2, "a name already stored keeps its number");
+        assert_names(&back, &more_ids, &more);
+        let mut all = names;
+        all.append(&mut more);
+        let all_ids: Vec<EntryId> = ids.into_iter().chain(more_ids).collect();
+        assert_names(&back, &all_ids, &all);
+        assert_eq!(
+            bincode::serialize(&back.save_view()).unwrap(),
+            bincode::serialize(&back.compacted()).unwrap()
+        );
+
+        // A match path appends each name in place.
+        let mut out = String::new();
+        back.write_match_path(all_ids[41], &mut out, &mut Vec::new());
+        assert_eq!(out, "/v/è-accent");
+    }
+
+    #[test]
+    fn a_format_8_index_loads_with_its_names_front_coded() {
+        let mut index = churned();
+        let root = index.find_path(Path::new("/v")).unwrap();
+        for name in awkward_names() {
+            index.insert(root, &name, meta(false, 9));
+        }
+        let index = index.compacted();
+        let v8 = IndexV8 {
+            parent: index.parent.clone(),
+            name: index.name.clone(),
+            flags: index.flags.clone(),
+            logical: index.logical.clone(),
+            on_disk: index.on_disk.clone(),
+            modified: index.modified.clone(),
+            created: index.created.clone(),
+            key: index.key.clone(),
+            dirs: index.dirs.clone(),
+            child_first: index.child_first.clone(),
+            child_count: index.child_count.clone(),
+            names: old_names(&index),
+            volumes: index.volumes.clone(),
+            live: index.live,
+            owner: index.owner.clone(),
+            owners: index.owners.clone(),
+        };
+        let loaded = load_bytes(8, bincode::serialize(&v8).unwrap());
+        assert!(!loaded.owners_stale());
+        assert_eq!(loaded.names.len(), index.names.len());
+        for i in 0..index.capacity() {
+            let id = EntryId(i as u32);
+            assert_eq!(loaded.name(id), index.name(id));
+        }
+        assert_eq!(
+            bincode::serialize(&loaded.save_view()).unwrap(),
+            bincode::serialize(&index.save_view()).unwrap()
+        );
+        let file = loaded.find_path(Path::new("/v/a/renamed/file")).unwrap();
+        assert_eq!(loaded.entry_owner(file).map(|o| o.name.as_str()), Some("c"));
     }
 }

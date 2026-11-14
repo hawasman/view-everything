@@ -1,5 +1,5 @@
 use crate::bits::BitSet;
-use crate::index::{EntryId, Index};
+use crate::index::{EntryId, Index, NameReader};
 use crate::owner::OwnerId;
 use crate::query::{Candidate, Query};
 use rayon::prelude::*;
@@ -180,6 +180,10 @@ struct PathScratch {
     owner: Option<(EntryId, Option<OwnerId>)>,
     /// A folder and whether it is on an Offline Volume, for the Entries beneath it.
     offline: Option<(EntryId, bool)>,
+    /// Names are read through this, so matching allocates nothing per Entry.
+    names: NameReader,
+    /// The names of a folder's children, one after another.
+    child_names: String,
 }
 
 /// Whether `id` is on an Offline Volume: a Volume not mounted now. Remotes are never offline.
@@ -229,35 +233,58 @@ fn candidate<'a>(index: &'a Index, query: &Query, id: EntryId, scratch: &'a mut 
         None
     };
     let offline = query.needs_offline() && on_offline_volume(index, id, scratch);
+    let PathScratch {
+        path: buf,
+        chain,
+        base,
+        names,
+        child_names,
+        ..
+    } = scratch;
     let path = if query.needs_path() {
         let parent = index.parent(id);
-        match (parent, scratch.base) {
-            (Some(p), Some((last, base))) if p == last => {
-                scratch.path.truncate(base);
-                scratch.path.push_str(index.name(id));
+        match (parent, *base) {
+            (Some(p), Some((last, at))) if p == last => {
+                buf.truncate(at);
+                buf.push_str(index.name_in(id, names));
             }
             _ => {
-                index.write_match_path(id, &mut scratch.path, &mut scratch.chain);
-                scratch.base = parent.map(|p| (p, scratch.path.len() - index.name(id).len()));
+                index.write_match_path(id, buf, chain);
+                *base = parent.map(|p| (p, buf.len() - index.name_in(id, names).len()));
             }
         }
-        Some(scratch.path.as_str())
+        Some(buf.as_str())
     } else {
         None
     };
+    let children = if query.needs_children() && index.is_dir(id) {
+        child_names.clear();
+        let mut ends = Vec::new();
+        for child in index.children(id) {
+            index.push_name(child, child_names);
+            ends.push(child_names.len());
+        }
+        let text: &'a str = child_names;
+        let mut start = 0;
+        ends.into_iter()
+            .map(|end| {
+                let name = &text[start..end];
+                start = end;
+                name
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     Candidate {
-        name: index.name(id),
+        name: index.name_in(id, names),
         path,
         is_dir: index.is_dir(id),
         logical: index.logical(id),
         modified: index.modified(id),
         created: index.created(id),
         depth: if query.needs_depth() { index.depth(id) } else { 0 },
-        children: if query.needs_children() && index.is_dir(id) {
-            index.children(id).map(|c| index.name(c)).collect()
-        } else {
-            Vec::new()
-        },
+        children,
         duplicate: query.needs_duplicates() && query.has_duplicate(id.index()),
         cleanable: query.needs_cleanables() && query.is_cleanable(id.index()),
         offline,

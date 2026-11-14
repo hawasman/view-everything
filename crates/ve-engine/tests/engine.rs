@@ -74,7 +74,7 @@ fn names(engine: &Engine, query: &str) -> BTreeSet<String> {
     });
     let view = engine.shared.view.lock().clone().unwrap();
     let index = engine.shared.index.read();
-    view.flat.iter().map(|&id| index.name(id).to_owned()).collect()
+    view.flat.iter().map(|&id| index.name(id).into_owned()).collect()
 }
 
 /// Two files in two folders, and an Engine that has finished its first Sync of them.

@@ -2599,7 +2599,7 @@ impl Shell {
     fn duplicates_panel(&mut self, first: ve_core::EntryId, cx: &mut Context<Self>) -> Option<Panel> {
         let group = self.duplicates.update(cx, |d, _| d.group(first))?;
         let kept = group.kept;
-        let name = self.engine.shared.index.read().display_name(kept).to_owned();
+        let name = self.engine.shared.index.read().display_name(kept).into_owned();
         let others = group.others();
         let blocker = self.trash.blocker_of(&others, &self.volumes);
         let fact = |l: &'static str, v: String| (SharedString::from(l), SharedString::from(v));
@@ -2650,7 +2650,7 @@ impl Shell {
             .copies
             .iter()
             .map(|&id| inspector::Member {
-                name: index.display_name(id).to_owned().into(),
+                name: index.display_name(id).into_owned().into(),
                 folder: index
                     .parent(id)
                     .map_or_else(String::new, |f| index.path(f).display().to_string())
@@ -2690,7 +2690,7 @@ impl Shell {
                 index.is_dir(id),
                 totals,
                 format!("{:.1}% of {}", totals.on_disk as f64 * 100.0 / whole as f64, base.name(&index)),
-                index.display_name(id).to_owned(),
+                index.display_name(id).into_owned(),
                 index.path(id).display().to_string(),
                 format::time(index.modified(id)),
                 target,
@@ -3011,7 +3011,7 @@ impl Shell {
         Some(ve_engine::ui::Selection {
             kind,
             id: index.path(id).display().to_string(),
-            name: index.display_name(id).to_owned(),
+            name: index.display_name(id).into_owned(),
         })
     }
 

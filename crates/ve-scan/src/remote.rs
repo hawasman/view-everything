@@ -156,10 +156,10 @@ impl<'a> Applier<'a> {
             let mut stack = vec![(root, String::new())];
             while let Some((dir, path)) = stack.pop() {
                 for child in index.children(dir) {
-                    unseen.insert((dir, index.name(child).to_owned()), child);
+                    unseen.insert((dir, index.name(child).into_owned()), child);
                     if index.is_dir(child) {
                         let p = if path.is_empty() {
-                            index.name(child).to_owned()
+                            index.name(child).into_owned()
                         } else {
                             format!("{path}/{}", index.name(child))
                         };

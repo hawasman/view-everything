@@ -125,15 +125,16 @@ pub(crate) fn select(
 pub(crate) fn row(index: &Index, filter: &Filter, categories: &CategoryMap, id: EntryId) -> Row {
     let totals = filter.totals(index, id);
     let name = index.name(id);
+    let category = (!index.is_dir(id)).then(|| categories.of_name(&name).name().to_owned());
     let owner = index.entry_owner(id);
     Row {
         path: index.path(id).to_string_lossy().into_owned(),
-        name: name.to_owned(),
+        name: name.into_owned(),
         is_dir: index.is_dir(id),
         logical_size: totals.logical,
         on_disk_size: totals.on_disk,
         modified_ns: Some(index.modified(id)).filter(|&ns| ns != 0),
-        category: (!index.is_dir(id)).then(|| categories.of_name(name).name().to_owned()),
+        category,
         owner: owner.map(|o| o.name.clone()),
         owner_kind: owner.map(|o| o.kind.name().to_owned()),
     }

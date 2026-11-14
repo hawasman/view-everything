@@ -199,7 +199,7 @@ pub fn sync_folder_with(program: &str, index: &SharedIndex, dir: EntryId, progre
         let mut parts = Vec::new();
         let mut current = dir;
         while current != root {
-            parts.push(index.name(current).to_owned());
+            parts.push(index.name(current).into_owned());
             current = index.parent(current).expect("below the root");
         }
         let mut path = remote.path.trim_end_matches('/').to_owned();

@@ -37,7 +37,7 @@ fn add(index: &SharedIndex, path: &str) -> ve_core::VolumeId {
 }
 
 fn names(index: &Index, dir: ve_core::EntryId) -> Vec<String> {
-    let mut v: Vec<_> = index.children(dir).map(|c| index.name(c).to_owned()).collect();
+    let mut v: Vec<_> = index.children(dir).map(|c| index.name(c).into_owned()).collect();
     v.sort();
     v
 }

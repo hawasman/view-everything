@@ -1,11 +1,12 @@
 //! What the panels show for one Query over one Index generation.
 
 use rayon::prelude::*;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use ve_core::category::extension;
-use ve_core::{Category, CategoryMap, EntryId, Filter, Index, Query, Totals};
+use ve_core::{Category, CategoryMap, EntryId, Filter, Index, NameReader, Query, Totals};
 
 /// Extensions listed under each Category in the breakdown.
 pub const EXTENSIONS_PER_CATEGORY: usize = 12;
@@ -90,9 +91,9 @@ impl Focus {
     }
 
     /// What the Treemap and its breadcrumb call it.
-    pub fn name(self, index: &Index) -> &str {
+    pub fn name(self, index: &Index) -> Cow<'_, str> {
         match self {
-            Focus::Index => "Index",
+            Focus::Index => Cow::Borrowed("Index"),
             Focus::Folder(id) => index.display_name(id),
         }
     }
@@ -291,57 +292,48 @@ pub fn descend(index: &Index, filter: &Filter, mut folder: EntryId) -> EntryId {
 
 /// Filtered Size per Category and extension, counting each hard-linked file once.
 fn breakdown(index: &Index, filter: &Filter, categories: &CategoryMap) -> Vec<CategoryRow> {
-    // Each worker folds its slice of the Index into private maps; the maps merge afterwards.
-    type Maps<'a> = (HashMap<&'a str, Totals>, HashMap<String, Totals>);
-    let (mut by_extension, lowered): Maps = (0..index.capacity())
+    // Each worker folds its slice of the Index into a private map by lower-cased extension; the
+    // maps merge afterwards.
+    let by_extension = (0..index.capacity())
         .into_par_iter()
         .fold(
-            || (HashMap::new(), HashMap::new()),
-            |mut maps: Maps, i| {
+            || (HashMap::<String, Totals>::new(), NameReader::default()),
+            |(mut by_extension, mut names): (HashMap<String, Totals>, NameReader), i| {
                 let id = EntryId(i as u32);
                 if !index.is_live(id) || index.is_dir(id) || !filter.is_counted(id) || filter.is_repeated_link(id) {
-                    return maps;
+                    return (by_extension, names);
                 }
-                let ext = extension(index.name(id)).unwrap_or("");
-                let entry = if ext.bytes().any(|b| b.is_ascii_uppercase()) {
-                    maps.1.entry(ext.to_ascii_lowercase()).or_default()
-                } else {
-                    maps.0.entry(ext).or_default()
-                };
-                entry.add(Totals {
+                let ext = extension(index.name_in(id, &mut names)).unwrap_or("");
+                let totals = Totals {
                     logical: index.logical(id),
                     on_disk: index.on_disk(id),
                     files: 1,
-                });
-                maps
+                };
+                match by_extension.get_mut(ext) {
+                    Some(sum) => sum.add(totals),
+                    None => by_extension.entry(ext.to_ascii_lowercase()).or_default().add(totals),
+                }
+                (by_extension, names)
             },
         )
-        .reduce(
-            || (HashMap::new(), HashMap::new()),
-            |mut a, b| {
-                for (k, t) in b.0 {
-                    a.0.entry(k).or_default().add(t);
-                }
-                for (k, t) in b.1 {
-                    a.1.entry(k).or_default().add(t);
-                }
-                a
-            },
-        );
-    for (ext, totals) in &lowered {
-        by_extension.entry(ext.as_str()).or_default().add(*totals);
-    }
+        .map(|(by_extension, _)| by_extension)
+        .reduce(HashMap::new, |mut a, b| {
+            for (ext, totals) in b {
+                a.entry(ext).or_default().add(totals);
+            }
+            a
+        });
 
     let mut rows: HashMap<Category, CategoryRow> = HashMap::new();
     for (ext, totals) in by_extension {
-        let category = categories.of_extension(ext);
+        let category = categories.of_extension(&ext);
         let row = rows.entry(category).or_insert_with(|| CategoryRow {
             category,
             totals: Totals::default(),
             extensions: Vec::new(),
         });
         row.totals.add(totals);
-        let label = if ext.is_empty() { "(none)".to_owned() } else { ext.to_owned() };
+        let label = if ext.is_empty() { "(none)".to_owned() } else { ext };
         row.extensions.push((label, totals));
     }
     let mut rows: Vec<CategoryRow> = rows.into_values().collect();

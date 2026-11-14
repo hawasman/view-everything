@@ -912,7 +912,7 @@ fn spawn_folder_sync(shared: &Arc<Shared>, folder: EntryId) {
         } else if index.parent(folder).is_none() || index.name(folder).is_empty() {
             path.display().to_string()
         } else {
-            index.name(folder).to_owned()
+            index.name(folder).into_owned()
         };
         (format!("Sync {name}"), path, remote)
     };

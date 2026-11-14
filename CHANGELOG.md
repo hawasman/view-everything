@@ -26,6 +26,9 @@
 ### Command line
 - `ve ui` drives the open window over the app's socket: `ve ui open browse` opens a page, `ve ui query TEXT` sets the Query, `ve ui select entry|location|task|process ...` shows it in the Inspector, `ve ui moment live|TIME` moves the Moment, and `ve ui status` prints the page, Query, selection, Moment, open dialogs and errors as JSON. The rail, Ctrl+1/2/3, Back to Live and the Query's clear button go through the same list of commands, which `ve ui commands` prints. With no window open (the app only in the tray) a command fails and says so; no command changes data. [More](docs/guide/command-line.md#driving-the-window)
 
+### Index format
+- Entry names take less memory: in each block of 16 names, a name keeps only what differs from the one before it ([ADR-0017](docs/adr/0017-index-names-are-front-coded-in-blocks.md)). The Index is now format 9. An Index saved by v0.3.0-rc.1 or earlier (format 5 to 8) is converted once when loaded, without a new Sync; v0.3.0-rc.1 can't read a file saved by this version.
+
 ## v0.3.0-rc.1
 
 First release candidate of v0.3.0. Linux is the target for the new Modules (Performance, Network, Apps, Launcher, agent access); on Windows and macOS they show what they support. Self-updates skip pre-releases: install this one by hand.

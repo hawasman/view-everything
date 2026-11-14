@@ -172,7 +172,7 @@ impl<'a> Walk<'a> {
 
 /// Makes the Index children of `dir` equal to `listing`. Returns the folders to visit next.
 fn apply(index: &mut Index, dir: EntryId, listing: Vec<Listed>) -> Vec<(EntryId, OsString)> {
-    let mut existing: HashMap<String, EntryId> = index.children(dir).map(|c| (index.name(c).to_owned(), c)).collect();
+    let mut existing: HashMap<String, EntryId> = index.children(dir).map(|c| (index.name(c).into_owned(), c)).collect();
     let mut subfolders = Vec::new();
     let mut replaced = Vec::new();
     let mut added = Vec::new();

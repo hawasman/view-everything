@@ -365,7 +365,7 @@ fn drop_from_index(shared: &Shared, outcome: &Outcome) {
         let Some(dir) = index.find_path(folder) else {
             continue;
         };
-        let gone: Vec<EntryId> = index.children(dir).filter(|&c| names.contains(index.name(c))).collect();
+        let gone: Vec<EntryId> = index.children(dir).filter(|&c| names.contains(&*index.name(c))).collect();
         index.remove_children(dir, &gone);
     }
 }

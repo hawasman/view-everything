@@ -6,7 +6,7 @@
 //! Index is locked: [`plan`] under a read lock, [`Detection::read`] with no lock, and
 //! [`Detection::finish`] whose result goes to [`Index::set_owners`] under the write lock.
 
-use crate::index::{EntryId, Index, VolumeId};
+use crate::index::{EntryId, Index, NameReader, VolumeId};
 use crate::owner::{Owner, OwnerKind};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -232,25 +232,26 @@ impl Walk {
             projects: Vec::new(),
             steamapps: Vec::new(),
         };
+        let mut names = NameReader::default();
         let mut stack = vec![root];
         while let Some(dir) = stack.pop() {
-            if index.name(dir) == "steamapps" {
+            if index.name_in(dir, &mut names) == "steamapps" {
                 walk.steamapps.push(dir);
             }
-            let mut marker: Option<&str> = None;
+            let mut marker: Option<String> = None;
             for child in index.children(dir) {
-                let name = index.name(child);
+                let name = index.name_in(child, &mut names);
                 if index.is_dir(child) {
                     if !DEPENDENCY_FOLDERS.contains(&name) {
                         stack.push(child);
                     }
                     if name == ".git" {
-                        marker = Some(".git");
+                        marker = Some(".git".to_owned());
                     }
                     continue;
                 }
                 if marker.is_none() && is_project_marker(name) {
-                    marker = Some(name);
+                    marker = Some(name.to_owned());
                 }
             }
             if let Some(marker) = marker
@@ -330,7 +331,7 @@ const VENDOR_FOLDERS: &[&str] = &[
 /// Whether a folder under `Program Files` groups applications rather than being one: a known
 /// vendor, or no files of its own and several subfolders.
 fn is_vendor_folder(index: &Index, dir: EntryId) -> bool {
-    VENDOR_FOLDERS.contains(&index.name(dir)) || (!has_file(index, dir) && folders(index, Some(dir)).nth(1).is_some())
+    VENDOR_FOLDERS.contains(&&*index.name(dir)) || (!has_file(index, dir) && folders(index, Some(dir)).nth(1).is_some())
 }
 
 /// Windows: the system folder, `Program Files[ (x86)]\<App>` or `\<Vendor>\<App>`, and each
@@ -343,13 +344,13 @@ fn windows(index: &Index, root: EntryId) -> Vec<(EntryId, Owner)> {
     for program_files in ["Program Files", "Program Files (x86)"] {
         for entry in folders(index, index.child_named(root, program_files)) {
             let name = index.name(entry);
-            if matches!(name, "Common Files" | "WindowsApps") {
+            if matches!(&*name, "Common Files" | "WindowsApps") {
                 continue;
             }
             if is_vendor_folder(index, entry) {
                 // Each application beneath a vendor folder is its own Program.
                 for app in folders(index, Some(entry)) {
-                    roots.push((app, Owner::new(OwnerKind::Program, index.name(app), name)));
+                    roots.push((app, Owner::new(OwnerKind::Program, index.name(app), &*name)));
                 }
             } else {
                 roots.push((entry, Owner::new(OwnerKind::Program, name, program_files)));
@@ -403,7 +404,7 @@ fn linux(index: &Index, volume: VolumeId, os_release: Option<&str>, packages: &[
         }
     }
     for app in folders(index, index.find_path(Path::new("/opt")).filter(|&d| on_volume(d))) {
-        roots.push((app, opt_owner(index.name(app))));
+        roots.push((app, opt_owner(&index.name(app))));
     }
     let homes = folders(index, index.find_path(Path::new("/home"))).map(|h| index.path(h));
     let flatpak_apps: Vec<PathBuf> = [PathBuf::from("/var/lib/flatpak/app")]
@@ -412,7 +413,7 @@ fn linux(index: &Index, volume: VolumeId, os_release: Option<&str>, packages: &[
         .collect();
     for dir in flatpak_apps {
         for app in folders(index, index.find_path(&dir).filter(|&d| on_volume(d))) {
-            roots.push((app, flatpak_owner(index.name(app))));
+            roots.push((app, flatpak_owner(&index.name(app))));
         }
     }
     roots.extend(package_roots(index, &on_volume, packages));
