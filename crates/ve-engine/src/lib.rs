@@ -1276,6 +1276,24 @@ fn excluded_files(shared: &Shared, text: &str) -> (BitSet, Option<String>) {
 /// Searches for Duplicates redone at most this often because the Index changed.
 const DUPLICATES_MAX_AGE: Duration = Duration::from_secs(300);
 
+/// A finished Duplicate search's Result: the groups found, then the files Duplicate Exclusions
+/// left out, if any.
+fn search_result(groups: usize, skipped: u64) -> String {
+    let mut result = match groups {
+        0 => "No Duplicates found".to_owned(),
+        1 => "1 group found".to_owned(),
+        n => format!("{} groups found", format::count(n as u64)),
+    };
+    if skipped > 0 {
+        result += &format!(
+            ", {} file{} skipped by Duplicate Exclusions",
+            format::count(skipped),
+            if skipped == 1 { "" } else { "s" }
+        );
+    }
+    result
+}
+
 struct HashingDone(Arc<Shared>);
 
 impl Drop for HashingDone {
@@ -1347,6 +1365,10 @@ fn start_search(shared: &Arc<Shared>, started_by: StartedBy) {
                 &shared.hash_progress,
                 &cancel,
             );
+            // Read before `done` zeroes them: the Task keeps where its last stage got to.
+            let hashed = &shared.hash_progress;
+            let (searched, total) = (hashed.done.load(Ordering::Relaxed), hashed.total.load(Ordering::Relaxed));
+            let found = groups.len();
             if let Some(path) = &path
                 && let Err(e) = cache.save(path)
             {
@@ -1376,12 +1398,11 @@ fn start_search(shared: &Arc<Shared>, started_by: StartedBy) {
             drop(state);
             drop(done);
             if let Some(task) = task.lock().take() {
+                task.set_progress(searched, (total > 0).then_some(total));
                 task.finish(if cancelled {
                     Outcome::Cancelled
-                } else if stats.excluded > 0 {
-                    Outcome::Done(format!("{} files skipped by Duplicate Exclusions", format::count(stats.excluded)))
                 } else {
-                    Outcome::Done(String::new())
+                    Outcome::Done(search_result(found, stats.excluded))
                 });
             }
             (shared.repaint)();
@@ -1647,5 +1668,13 @@ mod tests {
         shared.resolve("volume /a");
         let problems = shared.status.lock().problems.clone();
         assert_eq!(problems, vec![("volume /b".to_owned(), "Could not read /b".to_owned())]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_duplicate_search_result_names_the_groups_found_and_the_files_skipped() {
+        assert_eq!(search_result(0, 0), "No Duplicates found");
+        assert_eq!(search_result(1, 0), "1 group found");
+        assert_eq!(search_result(2, 1), "2 groups found, 1 file skipped by Duplicate Exclusions");
+        assert_eq!(search_result(1_234, 5), "1,234 groups found, 5 files skipped by Duplicate Exclusions");
     }
 }
