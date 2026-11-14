@@ -19,6 +19,9 @@
 - Agents make **Proposals**: `files.propose_trash` submits Entries on local Volumes to move to the Trash, with a reason; it changes nothing. Proposing is a Permission of its own (**Agent proposals**), approved apart from reading, and a Remote's, an Offline Volume's or a read-only mount's Entries are refused with the paths. A desktop notification names the agent; `ve proposals` lists Proposals, `ve proposals --apply ID` checks each row against the Index again, leaves out and reports the ones that changed or vanished, asks, and runs the Trash Task (the status bar's Trash size follows it); `--dismiss ID` declines. Unanswered, a Proposal lapses after 24 hours; the agent reads where it stands (pending, applied, dismissed, lapsed) with `files.proposal`. [More](docs/guide/agents.md#proposals)
 - Agents read **traffic per process**: `network.traffic` answers what each of your processes received and sent over TCP at a second (or Live) per second, or over a stretch of the last hour in bytes, the most first, capped and paged. [More](docs/guide/agents.md#network)
 
+### Index format
+- Entry names take less memory: in each block of 16 names, a name keeps only what differs from the one before it ([ADR-0017](docs/adr/0017-index-names-are-front-coded-in-blocks.md)). The Index is now format 9. An Index saved by v0.3.0-rc.1 or earlier (format 5 to 8) is converted once when loaded, without a new Sync; v0.3.0-rc.1 can't read a file saved by this version.
+
 ## v0.3.0-rc.1
 
 First release candidate of v0.3.0. Linux is the target for the new Modules (Performance, Network, Apps, Launcher, agent access); on Windows and macOS they show what they support. Self-updates skip pre-releases: install this one by hand.

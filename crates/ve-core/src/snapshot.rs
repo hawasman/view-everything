@@ -6,7 +6,7 @@
 //! gzipped.
 
 use crate::filter::Filter;
-use crate::index::{EntryId, Index};
+use crate::index::{EntryId, Index, NameReader};
 use chrono::{Datelike, NaiveDate};
 use flate2::Compression;
 use flate2::read::GzDecoder;
@@ -77,7 +77,7 @@ impl Snapshot {
                 let totals = filter.totals(index, dir);
                 let at = s.parent.len() as u32;
                 s.parent.push(parent);
-                s.names.push_str(index.name(dir));
+                index.push_name(dir, &mut s.names);
                 s.name_start.push(s.names.len() as u32);
                 s.logical.push(totals.logical);
                 s.on_disk.push(totals.on_disk);
@@ -158,8 +158,9 @@ impl Snapshot {
         let mut matched = HashSet::new();
         // Current folder, its twin in the Snapshot, and the twin's current id.
         let mut present: HashMap<u32, EntryId> = HashMap::new();
+        let mut names = NameReader::default();
         for (_, volume) in index.volumes() {
-            let root_twin = by_parent.get(&(NO_PARENT, index.name(volume.root))).copied();
+            let root_twin = by_parent.get(&(NO_PARENT, index.name_in(volume.root, &mut names))).copied();
             let mut stack = vec![(volume.root, root_twin)];
             let mut visited = 0u32;
             while let Some((dir, twin)) = stack.pop() {
@@ -187,7 +188,8 @@ impl Snapshot {
                 };
                 for child in index.children(dir) {
                     if index.is_dir(child) {
-                        let child_twin = twin.and_then(|t| by_parent.get(&(t, index.name(child))).copied());
+                        let name = index.name_in(child, &mut names);
+                        let child_twin = twin.and_then(|t| by_parent.get(&(t, name)).copied());
                         stack.push((child, child_twin));
                     }
                 }

@@ -175,7 +175,7 @@ fn keys(_: &S3Remote) -> Result<Option<Credentials>, String> {
 }
 
 fn names(index: &Index, dir: EntryId) -> Vec<String> {
-    let mut v: Vec<_> = index.children(dir).map(|c| index.name(c).to_owned()).collect();
+    let mut v: Vec<_> = index.children(dir).map(|c| index.name(c).into_owned()).collect();
     v.sort();
     v
 }

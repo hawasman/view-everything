@@ -462,13 +462,13 @@ impl TableDelegate for TreeList {
                 let is_dir = index.is_dir(id);
                 Some(Cells {
                     depth,
-                    name: index.display_name(id).to_owned(),
+                    name: index.display_name(id).into_owned(),
                     expandable: index.children(id).any(|c| view.filter.is_shown(c)),
                     open: self.expanded.contains(&id),
                     muted: !view.query.trim().is_empty() && !view.filter.is_matched(id),
                     category: match (is_dir, index.parent(id)) {
                         (_, None) => None,
-                        (false, _) => Some(self.categories.of_name(index.name(id))),
+                        (false, _) => Some(self.categories.of_name(&index.name(id))),
                         (true, _) => Some(crate::treemap::dominant_category(&index, &view.filter, &self.categories, id)),
                     },
                     share: share as f32,

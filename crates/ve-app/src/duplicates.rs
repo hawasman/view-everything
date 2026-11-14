@@ -121,7 +121,7 @@ impl DuplicatesPanel {
         let p = palette(cx);
         let group = &self.shown[row];
         let first = group.copies[0];
-        let name = self.shared.index.read().display_name(first).to_owned();
+        let name = self.shared.index.read().display_name(first).into_owned();
         let selected = self.selected == Some(first);
         h_flex()
             .w_full()

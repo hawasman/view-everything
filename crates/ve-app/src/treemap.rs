@@ -370,7 +370,7 @@ fn layout_tiles(index: &Index, filter: &Filter, categories: &CategoryMap, root: 
             let category = if is_dir {
                 Category::Other
             } else {
-                categories.of_name(index.name(id))
+                categories.of_name(&index.name(id))
             };
             tiles.push(Tile {
                 rect: cell,
@@ -408,7 +408,7 @@ pub fn dominant_category(index: &Index, filter: &Filter, categories: &CategoryMa
             if index.is_dir(child) {
                 stack.push(child);
             } else {
-                let category = categories.of_name(index.name(child));
+                let category = categories.of_name(&index.name(child));
                 bytes[category as usize] += index.on_disk(child);
             }
             if seen >= SAMPLE {
@@ -585,7 +585,7 @@ fn tile_name(index: &Index, id: EntryId) -> Cow<'_, str> {
     if offline {
         format!("{} (offline)", index.display_name(id)).into()
     } else {
-        index.display_name(id).into()
+        index.display_name(id)
     }
 }
 
@@ -870,7 +870,7 @@ impl Treemap {
         );
         for (i, &id) in chain.iter().rev().enumerate() {
             row = row.child("/").child(
-                crumb(index.display_name(id).to_owned(), i + 1 == chain.len())
+                crumb(index.display_name(id).into_owned(), i + 1 == chain.len())
                     .id(("crumb", id.0 as usize))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.scope(Some(id), cx))),
@@ -998,7 +998,7 @@ impl Treemap {
         let totals = view.filter.totals(index, id);
         let whole = root.totals(index, &view.filter).on_disk.max(1);
         let share = |on_disk: u64| on_disk as f64 * 100.0 / whole as f64;
-        let mut names: Vec<&str> = std::iter::successors(Some(id), |&e| index.parent(e))
+        let mut names: Vec<Cow<str>> = std::iter::successors(Some(id), |&e| index.parent(e))
             .map(|e| index.display_name(e))
             .collect();
         names.reverse();
@@ -1012,7 +1012,7 @@ impl Treemap {
             format!(
                 "{} on disk · {}",
                 format::size(totals.on_disk),
-                self.categories.of_name(index.name(id)).name()
+                self.categories.of_name(&index.name(id)).name()
             )
         };
         let second = match more {

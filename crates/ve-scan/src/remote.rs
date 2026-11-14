@@ -250,7 +250,7 @@ pub fn sync_folder_with(program: &str, index: &SharedIndex, dir: EntryId, progre
         let mut parts = Vec::new();
         let mut current = dir;
         while current != root {
-            parts.push(index.name(current).to_owned());
+            parts.push(index.name(current).into_owned());
             current = index.parent(current).expect("below the root");
         }
         let mut path = remote.path.trim_end_matches('/').to_owned();
@@ -474,10 +474,10 @@ impl<'a> Applier<'a> {
             let mut stack = vec![(root, String::new())];
             while let Some((dir, path)) = stack.pop() {
                 for child in index.children(dir) {
-                    unseen.insert((dir, index.name(child).to_owned()), child);
+                    unseen.insert((dir, index.name(child).into_owned()), child);
                     if index.is_dir(child) {
                         let p = if path.is_empty() {
-                            index.name(child).to_owned()
+                            index.name(child).into_owned()
                         } else {
                             format!("{path}/{}", index.name(child))
                         };
