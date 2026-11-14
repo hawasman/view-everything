@@ -1,10 +1,11 @@
 //! `ve`: asks the running app's engine over its socket and prints Entries, largest folders or
 //! CSV. With the app closed it reads the saved Index file instead (never writing it). `ve mcp`
 //! serves the same to agents over MCP (see [`mcp`]); `ve proposals` answers the Proposals they
-//! make (see [`proposals`]).
+//! make (see [`proposals`]); `ve ui` drives the open window (see [`ui`]).
 
 mod mcp;
 mod proposals;
+mod ui;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -24,6 +25,9 @@ Usage:
                                       MCP server for agents, and their approval (ve mcp --help)
   ve proposals [--apply <ID> | --dismiss <ID>]
                                       Agents' Proposals, and your answer to one (ve proposals --help)
+  ve ui <COMMAND> [ARGS]... | status | commands
+                                      Drive the app's open window: open a page, set the Query, select,
+                                      move the Moment, print its status (ve ui --help)
 
 Options:
   --csv           CSV output (path, name, Logical Size, On-disk Size, modified, Category, Owner, Owner kind)
@@ -133,6 +137,9 @@ fn main() -> ExitCode {
     }
     if args.first().is_some_and(|a| a == "proposals") {
         return proposals::main(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "ui") {
+        return ui::main(&args[1..]);
     }
     let parsed = match parse_args(&args) {
         Ok(Some(parsed)) => parsed,

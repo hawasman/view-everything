@@ -17,6 +17,7 @@ pub mod socket;
 pub mod tasks;
 pub mod timeline;
 pub mod trash;
+pub mod ui;
 pub mod view;
 
 use chrono::{Local, Utc};

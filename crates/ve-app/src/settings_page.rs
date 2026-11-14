@@ -1437,6 +1437,7 @@ impl SettingsPage {
             self.fill_dialog(editing.as_ref(), window, cx);
         }
         self.editing = editing;
+        crate::ui::dialog_opened(if self.editing.is_some() { "Edit Remote" } else { "Add Remote" });
         self.forget_check(cx);
         let (host, path, every) = (self.remote_host.clone(), self.remote_path.clone(), self.remote_every.clone());
         let name = self.remote_name.clone();

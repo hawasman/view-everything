@@ -13,11 +13,18 @@ use std::sync::Arc;
 use std::time::Duration;
 use ve_core::CategoryMap;
 use ve_engine::permissions::{Hooks, Kind};
+use ve_engine::ui;
 use ve_engine::{Config, Engine, Repaint};
 use ve_scan::VolumeInfo;
 
 /// How often the tray menu catches up with the running Tasks.
 const TRAY_REFRESH: Duration = Duration::from_secs(1);
+
+/// How long a `ve ui` command waits for the window to run it.
+const UI_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A `ve ui` command on its way to the window, and where its answer goes.
+type UiRequest = (ui::Command, std::sync::mpsc::SyncSender<Result<ui::Status, String>>);
 
 /// The window's side of two wake-up lines. Attaching a new window replaces the sender, which
 /// ends the previous window's loops.
@@ -113,8 +120,9 @@ impl Host {
 
         let (actions, chosen) = async_channel::unbounded::<TrayAction>();
         // A client's `show` (a second launch of the app) opens the window as the tray's Open does;
-        // its `launcher` (`view-everything --launcher`) opens the Launcher as the tray's does.
-        if let Some(listener) = socket {
+        // its `launcher` (`view-everything --launcher`) opens the Launcher as the tray's does; its
+        // `ui` (`ve ui`) waits for the open window to run the command on the UI thread.
+        let ui_requests = socket.map(|listener| {
             let actions = actions.clone();
             let show = Arc::new(move |surface| {
                 let action = match surface {
@@ -123,8 +131,19 @@ impl Host {
                 };
                 let _ = actions.send_blocking(action);
             });
-            ve_engine::socket::serve(listener, engine.clone(), show);
-        }
+            let (requests, received) = async_channel::unbounded::<UiRequest>();
+            let window: ui::Handler = Arc::new(move |command: ui::Command| -> Result<ui::Status, String> {
+                let (reply, answer) = std::sync::mpsc::sync_channel(1);
+                if requests.send_blocking((command, reply)).is_err() {
+                    return Err(ui::NO_WINDOW.to_owned());
+                }
+                answer
+                    .recv_timeout(UI_TIMEOUT)
+                    .unwrap_or_else(|_| Err("the window did not answer in time".to_owned()))
+            });
+            ve_engine::socket::serve(listener, engine.clone(), show, window);
+            received
+        });
         let tray = Tray::start(
             actions,
             TrayState {
@@ -182,6 +201,15 @@ impl Host {
             }
         })
         .detach();
+        if let Some(received) = ui_requests {
+            cx.spawn(async move |cx| {
+                while let Ok((command, reply)) = received.recv().await {
+                    let answer = cx.update(|cx| Host::run_ui(command, cx));
+                    let _ = reply.send(answer);
+                }
+            })
+            .detach();
+        }
         if has_tray {
             cx.spawn(async move |cx| {
                 let mut shown = TrayState {
@@ -304,6 +332,23 @@ impl Host {
             TrayAction::RunAnyway => cx.global::<Host>().engine.shared.tasks.run_anyway_all(),
             TrayAction::Quit => Host::quit(cx),
         }
+    }
+
+    /// Runs a `ve ui` command in the main window and answers with the window's status after it.
+    /// With no window open (the app runs in the tray) it does nothing and says so.
+    fn run_ui(command: ui::Command, cx: &mut App) -> Result<ui::Status, String> {
+        let no_window = || ui::NO_WINDOW.to_owned();
+        let Some((window, shell)) = cx.global::<Host>().main.clone() else {
+            return Err(no_window());
+        };
+        let Some(shell) = shell.upgrade() else {
+            return Err(no_window());
+        };
+        window
+            .update(cx, |_, window, cx| {
+                shell.update(cx, |shell, cx| shell.run(command, window, cx).map(|()| shell.status(window, cx)))
+            })
+            .unwrap_or_else(|_| Err(no_window()))
     }
 
     /// Shows the main window: raises the open one or builds a new one bound to this host.

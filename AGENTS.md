@@ -4,11 +4,19 @@
 
 Never drive the user's real desktop: no `xdotool`, `ydotool`, `wtype` or screenshots against the live session (`DISPLAY=:0`, the user's `WAYLAND_DISPLAY`). The user is working on that machine, and real input locks them out until you finish.
 
-Use `scripts/ui-sandbox.sh` instead. It runs the app on a hidden KWin desktop with its own input, display, D-Bus session and data folders.
+Use `scripts/ui-sandbox.sh` instead. It runs the app on a hidden KWin desktop with its own input, display, D-Bus session, data folders and engine socket.
+
+Drive the window with `ve ui`, through the script's `ui` (it talks to the sandbox's socket, never to the user's running app), and fall back to coordinates only for what it has no command for:
 
 ```bash
-cargo build -p ve-app --release                  # the script runs the binary; it does not build
+cargo build -p ve-app -p ve-cli --release        # the script runs the binaries; it does not build
 scripts/ui-sandbox.sh start NAME                 # NAME: unique per agent, e.g. your task name
+scripts/ui-sandbox.sh ui    NAME open browse     # overview browse cleaner duplicates performance network apps work settings
+scripts/ui-sandbox.sh ui    NAME query 'ext:pdf size:>1mb'
+scripts/ui-sandbox.sh ui    NAME select entry /path/in/the/index
+scripts/ui-sandbox.sh ui    NAME moment live
+scripts/ui-sandbox.sh ui    NAME status          # page, Query, selection, Moment, open dialogs, errors as JSON
+scripts/ui-sandbox.sh ui    NAME commands        # every command with its arguments
 scripts/ui-sandbox.sh shot  NAME /tmp/NAME/1.png
 scripts/ui-sandbox.sh click NAME X Y             # X,Y are pixels of the screenshot
 scripts/ui-sandbox.sh key   NAME ctrl+f
@@ -18,10 +26,11 @@ scripts/ui-sandbox.sh stop  NAME                 # always stop when done
 ```
 
 - Pick a NAME no other agent is likely to use; `scripts/ui-sandbox.sh list` shows running sandboxes. Never stop one you did not start.
+- Check a `ui` command with `ui NAME status` where the status says enough (page, Query, what the Inspector shows, open dialogs, errors); take a screenshot to judge how the window looks. `ui` commands never change data: there is no Clean, Trash, Forget or Sync among them.
 - Screenshots cover the whole sandbox desktop at 1:1, so screenshot pixels are click coordinates. `start NAME 1920x1200` changes the size; the window opens at 1440x900.
 - Each sandbox starts with an empty Index and syncs it on launch. Wait for the sync, or re-screenshot, before judging numbers.
-- After each action, take a screenshot and check the result before the next step. If a click changed nothing, re-check the coordinates before retrying.
-- The app exposes no usable accessibility tree yet, so target elements by screenshot coordinates.
+- After each click or key, take a screenshot and check the result before the next step. If a click changed nothing, re-check the coordinates before retrying.
+- The app exposes no usable accessibility tree yet: what `ve ui` cannot do (buttons, menus, dialogs, typing into fields) is targeted by screenshot coordinates.
 - Rebuild, then `stop` and `start` again, to test a code change; a running sandbox keeps the old binary.
 - Logs: `$XDG_RUNTIME_DIR/ve-ui-sandbox/NAME/app.log` (app) and `kwin.log`.
 - `VE_BIN` may point at a wrapper script, which is how to put a tool around the app. Frame times and GPU/CPU load: `scripts/ui-sandbox.sh perf NAME` starts a sandbox under MangoHud (overlay top-right, frame-time CSV logs in `$XDG_RUNTIME_DIR/ve-ui-sandbox/NAME/mangohud/`). Heap: a wrapper that sets `LD_PRELOAD=/usr/lib/libjemalloc.so.2 MALLOC_CONF=prof:true,prof_active:true,lg_prof_sample:18,lg_prof_interval:29,prof_prefix:/tmp/jeprof/ve`, then `jeprof --text target/release/view-everything /tmp/jeprof/ve.*.heap`.

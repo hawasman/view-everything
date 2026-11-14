@@ -361,6 +361,11 @@ impl Trash {
             return;
         }
         let this = self.clone();
+        crate::ui::dialog_opened(if items.len() == 1 {
+            "Move to Trash?"
+        } else {
+            "Move these items to Trash?"
+        });
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let this = this.clone();
             let paths = items.clone();
@@ -399,6 +404,7 @@ impl Trash {
         }
         let this = self.clone();
         let amount = self.size().map_or_else(|| "everything".to_owned(), format::size);
+        crate::ui::dialog_opened("Empty the Trash?");
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let this = this.clone();
             dialog
@@ -419,6 +425,7 @@ impl Trash {
         let paths: Vec<PathBuf> = failures.iter().flat_map(|f| f.admin_paths.iter().flatten().cloned()).collect();
         let command = admin_command(&paths).join(" ");
         let this = self.clone();
+        crate::ui::dialog_opened("Administrator rights needed");
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let this = this.clone();
             let paths = paths.clone();
