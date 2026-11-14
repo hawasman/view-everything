@@ -19,6 +19,9 @@
 - Agents make **Proposals**: `files.propose_trash` submits Entries on local Volumes to move to the Trash, with a reason; it changes nothing. Proposing is a Permission of its own (**Agent proposals**), approved apart from reading, and a Remote's, an Offline Volume's or a read-only mount's Entries are refused with the paths. A desktop notification names the agent; `ve proposals` lists Proposals, `ve proposals --apply ID` checks each row against the Index again, leaves out and reports the ones that changed or vanished, asks, and runs the Trash Task (the status bar's Trash size follows it); `--dismiss ID` declines. Unanswered, a Proposal lapses after 24 hours; the agent reads where it stands (pending, applied, dismissed, lapsed) with `files.proposal`. [More](docs/guide/agents.md#proposals)
 - Agents read **traffic per process**: `network.traffic` answers what each of your processes received and sent over TCP at a second (or Live) per second, or over a stretch of the last hour in bytes, the most first, capped and paged. [More](docs/guide/agents.md#network)
 
+### Command line
+- `ve ui` drives the open window over the app's socket: `ve ui open browse` opens a page, `ve ui query TEXT` sets the Query, `ve ui select entry|location|task|process ...` shows it in the Inspector, `ve ui moment live|TIME` moves the Moment, and `ve ui status` prints the page, Query, selection, Moment, open dialogs and errors as JSON. The rail, Ctrl+1/2/3, Back to Live and the Query's clear button go through the same list of commands, which `ve ui commands` prints. With no window open (the app only in the tray) a command fails and says so; no command changes data. [More](docs/guide/command-line.md#driving-the-window)
+
 ## v0.3.0-rc.1
 
 First release candidate of v0.3.0. Linux is the target for the new Modules (Performance, Network, Apps, Launcher, agent access); on Windows and macOS they show what they support. Self-updates skip pre-releases: install this one by hand.
