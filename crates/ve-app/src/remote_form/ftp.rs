@@ -118,9 +118,12 @@ impl RemoteForm for FtpForm {
                     .child(div().text_color(p.muted).child("Allow plain FTP (no encryption)")),
             )
             .when(plain, |d| {
-                d.child(div().text_xs().text_color(p.warning).child(
-                    "The password and every file name cross the network in clear text. Use only on a network you trust.",
-                ))
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(p.warning)
+                        .child("The password and every file name cross the network in clear text. Use only on a network you trust."),
+                )
             })
     }
 }

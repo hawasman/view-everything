@@ -1094,7 +1094,10 @@ mod tests {
             },
         );
         index.insert(parent, ".X11-unix", dir());
-        let found = find(&index, &[], &builtin(OS).rules, &AtomicBool::new(false), &|_, _, _| {});
+        // This platform's rules: on Windows `{cache}` holds `{temp}`, so the Linux cache rule would
+        // take the whole temp folder.
+        let rules = builtin(std::env::consts::OS).rules;
+        let found = find(&index, &[], &rules, &AtomicBool::new(false), &|_, _, _| {});
         let names: Vec<_> = found.iter().map(|c| c.path.file_name().unwrap().to_str().unwrap()).collect();
         assert_eq!(names.len(), 2, "{names:?}");
         let get = |id| found.iter().find(|c| c.path == index.path(id)).unwrap();

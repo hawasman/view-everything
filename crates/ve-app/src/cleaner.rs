@@ -405,7 +405,10 @@ impl CleanerPage {
             // Ticked for being old: the age is tested again on disk just before removal.
             let now = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
             let items = cleaner::plan(&plan, ages, now);
-            let mut what = format!("This permanently removes {}", format::counted((plan.len() - commands) as u64, "item"));
+            let mut what = format!(
+                "This permanently removes {}",
+                format::counted((plan.len() - commands) as u64, "item")
+            );
             if commands > 0 {
                 what.push_str(&format!(" and runs {}", format::counted(commands as u64, "command")));
             }
@@ -444,7 +447,10 @@ impl CleanerPage {
                         let failed = outcome.commands.iter().filter(|c| !c.succeeded()).count();
                         let mut text = format!("Permanently removed {}.", format::counted(outcome.removed.len() as u64, "item"));
                         if !outcome.commands.is_empty() {
-                            text.push_str(&format!(" Ran {}, {failed} failed.", format::counted(outcome.commands.len() as u64, "command")));
+                            text.push_str(&format!(
+                                " Ran {}, {failed} failed.",
+                                format::counted(outcome.commands.len() as u64, "command")
+                            ));
                         }
                         if !outcome.skipped.is_empty() {
                             text.push_str(&format!(" Skipped {}: ", outcome.skipped.len()));

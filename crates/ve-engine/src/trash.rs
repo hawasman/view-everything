@@ -43,9 +43,11 @@ impl Shared {
     /// left the disk from the Index. Blocks until done: call it off the UI thread.
     pub fn move_to_trash(&self, items: Vec<PathBuf>) -> Trashed {
         let total = items.len() as u64;
-        let task = self
-            .tasks
-            .begin(TaskKind::Trash, format!("Move {} to the Trash", crate::format::counted(total, "item")), false);
+        let task = self.tasks.begin(
+            TaskKind::Trash,
+            format!("Move {} to the Trash", crate::format::counted(total, "item")),
+            false,
+        );
         task.set_progress(0, Some(total));
         let mover = self.trash_mover.lock().clone();
         // Check the disk first: anything already gone just leaves the Index.

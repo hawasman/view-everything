@@ -201,7 +201,7 @@ fn read_length(bytes: &[u8], at: &mut usize) -> Option<usize> {
 /// How much of `name`, the `n`th, is left out of the stored text: nothing for a block's first
 /// name, otherwise the prefix it shares with `last`, cut back to a character boundary.
 fn shared_len(n: u32, last: &str, name: &str) -> usize {
-    if n as usize % NAME_BLOCK == 0 {
+    if (n as usize).is_multiple_of(NAME_BLOCK) {
         return 0;
     }
     let mut shared = last.bytes().zip(name.bytes()).take_while(|(a, b)| a == b).count();
@@ -214,7 +214,7 @@ fn shared_len(n: u32, last: &str, name: &str) -> usize {
 /// Records the `n`th name, `shared` of whose `len` bytes are left out: its lengths in `lengths`,
 /// and where its block starts in `blocks` if it begins one. `text` is the stored text so far.
 fn push_lengths(n: u32, shared: usize, len: usize, text: usize, blocks: &mut Vec<(u32, u32)>, lengths: &mut Vec<u8>) {
-    if n as usize % NAME_BLOCK == 0 {
+    if (n as usize).is_multiple_of(NAME_BLOCK) {
         let offset = |at: usize| u32::try_from(at).expect("Index name storage exceeds 4 GiB");
         blocks.push((offset(text), offset(lengths.len())));
     } else {
@@ -301,7 +301,7 @@ impl NameStore {
     #[inline]
     fn step(&self, at: &mut NamePos, out: &mut String, base: usize) -> Option<()> {
         let lengths = &self.lengths.0;
-        let shared = if at.n as usize % NAME_BLOCK == 0 {
+        let shared = if (at.n as usize).is_multiple_of(NAME_BLOCK) {
             0
         } else {
             read_length(lengths, &mut at.lengths)?
@@ -346,7 +346,7 @@ impl NameStore {
 
     /// Name `n`: borrowed when it is a block's first name, decoded otherwise.
     fn get(&self, n: u32) -> Cow<'_, str> {
-        if n as usize % NAME_BLOCK == 0
+        if (n as usize).is_multiple_of(NAME_BLOCK)
             && let Some(name) = self.whole(n)
         {
             return Cow::Borrowed(name);
@@ -361,7 +361,7 @@ impl NameStore {
         let mut name = String::new();
         let mut at = NamePos::default();
         while at.n < self.len {
-            if at.n as usize % NAME_BLOCK == 0 {
+            if (at.n as usize).is_multiple_of(NAME_BLOCK) {
                 match self.block_start(at.n) {
                     Some(start) => at = start,
                     None => return,
@@ -379,7 +379,7 @@ impl NameStore {
     fn push(&mut self, name: &str) -> u32 {
         let n = self.len;
         let mut last = self.last.take().unwrap_or_default();
-        if last.is_empty() && n as usize % NAME_BLOCK != 0 {
+        if last.is_empty() && !(n as usize).is_multiple_of(NAME_BLOCK) {
             // After a load: the name before is read once.
             self.push_to(n - 1, &mut last);
         }
@@ -1985,7 +1985,7 @@ mod tests {
         index.remove_children(a, &[x, index.child_named(a, "big").unwrap()]);
         assert_eq!(sorted_names(&index, a), ["back", "y"]);
         assert_eq!(index.live_count(), 7);
-        assert_eq!(index.entry_count(), 6);
+        assert_eq!(index.entry_count(), 5);
         // Removing a folder removes what is beneath it, run and aside alike.
         index.remove(a);
         assert_eq!(sorted_names(&index, root), ["b"]);

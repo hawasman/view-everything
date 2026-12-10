@@ -1671,6 +1671,9 @@ mod tests {
         assert_eq!(search_result(0, 0), "No Duplicates found");
         assert_eq!(search_result(1, 0), "1 group found");
         assert_eq!(search_result(2, 1), "2 groups found, 1 file skipped by Duplicate Exclusions");
-        assert_eq!(search_result(1_234, 5), "1,234 groups found, 5 files skipped by Duplicate Exclusions");
+        assert_eq!(
+            search_result(1_234, 5),
+            "1,234 groups found, 5 files skipped by Duplicate Exclusions"
+        );
     }
 }

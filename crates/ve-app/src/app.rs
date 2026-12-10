@@ -2024,17 +2024,12 @@ impl Shell {
             .child(div().flex_1())
             .when(working, |d| d.child(caption("Comparing…", cx)))
             .when(self.moment != Moment::Live, |d| {
-                d.child(
-                    button("back-to-live", "Back to Live")
-                        .small()
-                        .kind(ButtonKind::Ghost)
-                        .build(
-                            cx,
-                            cx.listener(|this, _, window, cx| {
-                                let _ = this.run(Command::Moment(Moment::Live), window, cx);
-                            }),
-                        ),
-                )
+                d.child(button("back-to-live", "Back to Live").small().kind(ButtonKind::Ghost).build(
+                    cx,
+                    cx.listener(|this, _, window, cx| {
+                        let _ = this.run(Command::Moment(Moment::Live), window, cx);
+                    }),
+                ))
             });
         // Pressing or dragging on a Module's lane moves the Moment to that second.
         let scrub = || -> crate::performance::Scrub {
