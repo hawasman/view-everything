@@ -10,6 +10,7 @@
 // Release builds on Windows are GUI apps without a console window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod actions;
 mod commands;
 mod controls;
 mod hooks;

@@ -56,7 +56,7 @@ In the UI sandbox (see `AGENTS.md`), `VE_BIN=rune` runs this binary and `ui NAME
 ### The table (`table.rs`)
 
 Every list (Browse, Cleaner, Duplicates, Performance, Apps, Work, Network) draws with `table::Table`
-(today only the `table` scene does, until those pages are built):
+(Browse's tree and flat list, and the `table` scene, today):
 a sticky header whose columns sort (an arrow on the sorted one), a size bar inside a size cell,
 the row count and the cursor's row, Back to top, hover, the cursor and selection. Only the rows in
 view are built; there is no pager.
@@ -79,13 +79,49 @@ view are built; there is no pager.
   does too, and Esc on the table clears rows that left the Inspector empty. A header clicked while
   a sort runs sorts once that one is shown. The table takes
   focus on a click and draws no focus ring: the rows show the cursor and selection (#112).
-- **Reading the selection:** `selection()` (count, cursor), `selected_ids()`, `sort()`.
+- **Reading the selection:** `selection()` (count, cursor), `selected_ids()`, `cursor_id()`,
+  `sort()`.
+- **Setting it:** `select_ids(ids, cursor)` selects rows a page names (keeping a selection
+  across new rows, Show in Browse) and returns the cursor's row key to scroll into view;
+  `table::inspect_cursor(s, get_mut)` then puts the cursor's row in the Inspector as a click
+  would. `mark_sorted(sort)` draws the header's arrow for rows built already in that order.
+- **Hooks** (all optional; `Table::with_hooks(table::Hooks { .. })`): `secondary(s, id, at, tx)`
+  for a right-click (the row is selected first unless it was; `at` is in window points, for a
+  context menu), `activate(s, id, tx)` for a double-click or Enter on the cursor's row, and
+  `toggle(s, id)` for a tree: with `Rows::lead(id)` returning `Some(Lead { depth, open })` the
+  Name cell is indented and a folder gets a chevron (keyed `KEY/toggle/{id}`) that runs it, as
+  Right (closed) and Left (open) do on the cursor's row. A page that builds a new `Table` for the
+  same key drops its rows' memos (`tx.invalidate_memos_by_prefix("KEY/m")`): they are keyed by
+  position.
 - **What keeps frames under 8 ms** (#83, #138; 200,000 rows, `--scene table`): rows keyed by
   position with a fixed `virtual_rows_version` (a sort rekeys nothing), a `memo` per row on
   (id, selected, cursor, theme) and one per row's text on the id, `virtual_overscan(0.0, 0.0)`, at most
   15 text cells shaped a frame (rows past that are placeholders that `poll` fills on the next
   frames), sorts off the UI thread, and a scroll that never runs the view (the visible range is
   bookkeeping only). Selection is a bit per id, so it survives a sort.
+
+### Entry actions (`actions.rs`, `actions/`)
+
+What the window does to Entries, for every list that shows them (Browse, Duplicates, the
+Inspector). Entries are `ve_core::EntryId`s, or a path where only that is known; whatever needs
+the Index runs off the UI thread.
+
+- `actions::open_menu(s, ids, last, at)`: the context menu of `ids` (the list's selection; `last`
+  the row right-clicked) at `at` (a `table::Hooks::secondary` point): Open, Show in file manager,
+  Open terminal here, Copy path(s), Copy name and size, Show in Browse, Zoom in, Zoom out, Sync
+  this folder, Export to CSV, Move to Trash…. Disabled rows say why (a Remote syncs whole only,
+  a read-only or Offline Volume, more than `MAX_OPEN` to open).
+- `actions::ask_trash(s, ids)`: the Trash confirmation dialog (a folder takes what is under it),
+  then the Engine's Trash Task; `actions::sync_folder(s, id)`, `actions::zoom(s, folder)`,
+  `actions::export_csv(s, ids)` (`None`: the flat list) and `actions::show_in_browse(s, path)`.
+- Drawing: the page that uses them draws `actions::view(s, cx, p)` at its root (the open menu or
+  dialog) and `actions::note(s, p)` where it shows what an action said (copied, moved to the
+  Trash, could not open). `ve ui status` lists the open menu or dialog; the window's Esc leaves
+  them their own.
+- Off the UI thread: `actions::later(name, work, apply)` runs `work` on a thread of its own and
+  `apply` with its answer at the start of the next frame (`hooks::poll`).
+- Export to CSV writes to the Downloads folder (else home) under a free name: this build has no
+  Save dialog (Rune's needs its `native-file-dialog` feature).
 
 ## Adding a page
 
