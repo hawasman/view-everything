@@ -22,7 +22,8 @@ use selection::Selection;
 use table::{Column, Order, Sort, Table};
 
 pub const ROW_H: f32 = 24.0;
-/// Rows a Page Up or Page Down moves: about one viewport at the window's default size.
+/// Rows a Page Up or Page Down moves: about one viewport at the window's default size (a fixed
+/// count; the spike does not follow a resize).
 const PAGE: usize = 32;
 
 pub struct State {
@@ -50,7 +51,7 @@ impl State {
     }
 
     /// A sort that finished: show it, keeping the cursor on its row.
-    pub fn sorted(&mut self, by: Sort, order: Order, ms: f64) {
+    pub fn apply_sort(&mut self, by: Sort, order: Order, ms: f64) {
         self.sel.reorder(&order, &self.order);
         let old = std::mem::replace(&mut self.order, Arc::new(order));
         // Freeing 80 MB of the old order is not the frame's work.
@@ -125,7 +126,7 @@ fn setup(_: &mut State, waker: Waker) {
 fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
     let Some(done) = SORTED.lock().unwrap().take() else { return false };
     let (by, order, ms) = done;
-    s.sorted(by, order, ms);
+    s.apply_sort(by, order, ms);
     true
 }
 
@@ -133,10 +134,13 @@ fn row_key(pos: usize) -> String {
     format!("r{pos}")
 }
 
-/// Moves the cursor to `pos` (Shift extends the selection to it) and keeps it in view.
+/// Moves the cursor to `pos` and keeps it in view: Shift extends the selection to it, Ctrl
+/// leaves the selection alone (Ctrl+Space then toggles the row), a plain key selects it alone.
 fn move_to(s: &mut State, pos: usize, mods: Mods, tx: &mut Tx) {
     if mods.shift {
         s.sel.extend_to(&s.order, pos, mods.cmd);
+    } else if mods.cmd {
+        s.sel.move_cursor(pos);
     } else {
         s.sel.select_only(&s.order, pos);
     }
@@ -366,6 +370,33 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_keys_pick_rows_apart() {
+        let mut rt = runtime(1000);
+        let ctrl = Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::default()
+        };
+        rt.key(KeyEvent::from(Key::Down));
+        rt.frame(0.016);
+        for _ in 0..3 {
+            rt.key(KeyEvent {
+                key: Key::Down,
+                mods: ctrl,
+            });
+            rt.frame(0.016);
+        }
+        rt.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: ctrl,
+        });
+        rt.frame(0.016);
+        let s = &rt.state;
+        assert_eq!(s.sel.count(), 2);
+        assert!(s.sel.is_selected(s.order.rows[0]) && s.sel.is_selected(s.order.rows[3]));
+    }
+
+    #[test]
     fn a_click_selects_its_row_alone() {
         let mut rt = runtime(1000);
         rt.click("r2");
@@ -383,7 +414,7 @@ mod tests {
         };
         let order = rt.state.table.sorted(by);
         let top = rt.state.table.name(order.rows[0]).to_string();
-        rt.state.sorted(by, order, 1.0);
+        rt.state.apply_sort(by, order, 1.0);
         rt.invalidate();
         rt.frame(0.016);
         assert!(rt.a11y_json().contains(&top), "{top}");

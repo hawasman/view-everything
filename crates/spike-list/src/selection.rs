@@ -92,8 +92,14 @@ impl Selection {
         self.range = None;
     }
 
+    /// Ctrl+arrow: the cursor moves, the selection and the anchor stay.
+    pub fn move_cursor(&mut self, pos: usize) {
+        self.cursor = Some(pos);
+    }
+
     /// Shift+click or Shift+arrow: the rows from the anchor to `pos` are selected. With `keep`
-    /// (Ctrl held too) rows selected outside the range stay; otherwise they are dropped.
+    /// (Ctrl held too) the range only adds: rows selected outside it, or left as it shrinks,
+    /// stay; otherwise they are dropped.
     pub fn extend_to(&mut self, order: &Order, pos: usize, keep: bool) {
         let anchor = *self.anchor.get_or_insert(pos);
         let new = anchor.min(pos)..anchor.max(pos) + 1;
@@ -118,8 +124,10 @@ impl Selection {
             self.others = false;
             self.fill(order, new.clone(), true);
         } else {
-            for r in minus(&old, &new) {
-                self.fill(order, r, false);
+            if !keep {
+                for r in minus(&old, &new) {
+                    self.fill(order, r, false);
+                }
             }
             for r in minus(&new, &old) {
                 self.fill(order, r, true);

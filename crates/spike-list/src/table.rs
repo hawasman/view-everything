@@ -14,7 +14,7 @@ const WORDS: [&str; 32] = [
 ];
 const EXTS: [&str; 8] = ["txt", "png", "rs", "json", "mp4", "pdf", "o", "log"];
 
-/// A deterministic 32-bit mix, so row `id` always has the same name and size.
+/// A deterministic 64-bit mix, so row `id` always has the same name and size.
 fn mix(mut x: u64) -> u64 {
     x ^= x >> 33;
     x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);

@@ -143,11 +143,11 @@ pub fn run(rows: usize) {
         rt.wheel(x, y, 4000.0);
         frame(rt)
     }));
-    // Key repeat on KDE is 25 a second; at 120 frames a second that is a press every 4th frame.
+    // Key repeat on KDE is 25 a second; at 120 frames a second, a press every 5th frame is 24.
     let mut n = 0;
-    table.push(frames(&mut rt, "Page Down held (repeat 30/s)", 1200, |rt| {
+    table.push(frames(&mut rt, "Page Down held (repeat 24/s)", 1200, |rt| {
         n += 1;
-        if n % 4 == 0 { key(rt, Key::PageDown, none) } else { frame(rt) }
+        if n % 5 == 0 { key(rt, Key::PageDown, none) } else { frame(rt) }
     }));
     table.push(frames(&mut rt, "Page Down every frame (120/s, stress)", 600, |rt| {
         key(rt, Key::PageDown, none)
@@ -174,14 +174,13 @@ pub fn run(rows: usize) {
     let mut shown = 0.0;
     start_sort(&mut rt.state, Column::Name);
     while rt.state.sorting.is_some() {
-        let tick = Instant::now();
+        let start = Instant::now();
         rt.wheel(x, y, -120.0);
         // What `AppSpec::poll` does once the sort thread wakes the window.
         let done = SORTED.lock().unwrap().take();
         let applying = done.is_some();
-        let start = Instant::now();
         if let Some((by, order, ms)) = done {
-            rt.state.sorted(by, order, ms);
+            rt.state.apply_sort(by, order, ms);
             rt.invalidate();
         }
         rt.frame(DT);
@@ -190,7 +189,7 @@ pub fn run(rows: usize) {
             shown = ms;
         }
         sorting.ms.push(ms);
-        std::thread::sleep(std::time::Duration::from_secs_f64(DT).saturating_sub(tick.elapsed()));
+        std::thread::sleep(std::time::Duration::from_secs_f64(DT).saturating_sub(start.elapsed()));
     }
     for _ in 0..30 {
         rt.wheel(x, y, -120.0);

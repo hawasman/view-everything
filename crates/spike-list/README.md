@@ -13,8 +13,9 @@ Index. `VE_SPIKE_ROWS=N` changes the row count.
 |---|---|
 | click | selects the row alone |
 | Ctrl+click, Ctrl+Space | toggles the row |
-| Shift+click, Shift+arrows/Page/Home/End | selects from the anchor to there (Ctrl too keeps the rest) |
-| Up, Down, Page Up, Page Down, Home, End | moves the cursor row and keeps it in view |
+| Shift+click, Shift+arrows/Page/Home/End | selects from the anchor to there (with Ctrl too, only adds) |
+| Up, Down, Page Up, Page Down, Home, End | moves the cursor row, selects it alone and keeps it in view |
+| Ctrl+ those keys | moves the cursor row only (then Ctrl+Space picks rows apart) |
 | Ctrl+A, Esc | selects every row, clears |
 
 ## Measure
