@@ -231,10 +231,7 @@ mod tests {
         );
         assert_eq!(
             of(&program(Launch::DesktopEntry(by_path)), &map),
-            Source::File {
-                path: icon_file,
-                fallback
-            }
+            Source::File { path: icon_file, fallback }
         );
         assert_eq!(of(&program(Launch::DesktopEntry(none)), &map), Source::Glyph(fallback));
         assert_eq!(
