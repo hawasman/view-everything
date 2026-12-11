@@ -44,3 +44,27 @@ in the environment makes Rune grab the key on X11 instead of asking the portal.
   the same open creates is ignored, so a windowless Launcher shows without focus the first time.
 - **Ignore the focus loss before the first focus gain.** A freshly mapped X11 window reports a
   focus loss first; closing on it would close the Launcher at once.
+
+## Verdict (#85): PASS
+
+Measured with a release build in the UI sandbox (KWin 6, Wayland, with Xwayland), with KWrite
+open and focused as the other window, two open/type/Esc rounds per path:
+
+| Path | Shortcut bound | Opens over the other window | Takes focus (typing lands in it) | Esc closes it |
+|---|---|---|---|---|
+| Native Wayland window, GlobalShortcuts portal | yes, after the consent dialog | yes, both rounds | yes, both rounds | yes, both rounds |
+| X11 window in the Wayland session, GlobalShortcuts portal (Rune's default there) | yes, after the consent dialog | yes, both rounds | yes, both rounds | yes, both rounds |
+| X11 window, key grab (`XDG_SESSION_TYPE=x11`), X11 KWrite focused | yes, 50 ms, no dialog | yes | yes | yes |
+
+Caveats for Track C:
+
+- Under Xwayland, with the key grab, every second press is lost: the key release goes to the
+  Launcher that took focus, so Rune's X11 autorepeat filter still holds the key down and drops
+  the next press. On a plain X server (Xvfb) all 4 of 4 presses fired. A desktop session that
+  is really X11 is not available here; Rune uses the portal in a Wayland session anyway.
+- The X11 key grab fires only while an X11 window has the keyboard (Xwayland sees no keys
+  otherwise), as ve-app's `launcher/hotkey.rs` notes. Use the portal in a Wayland session, as
+  Rune does.
+- On Wayland the window is on top because the compositor raises the window it activates; Rune
+  has no keep-above for a Wayland toplevel, and the window's placement is the compositor's.
+- `Alt+Space` (the Settings default) is KRunner's on KDE; the portal dialog flags the conflict.

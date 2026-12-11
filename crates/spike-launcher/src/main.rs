@@ -21,6 +21,9 @@ use ve_ui_model::hotkey::{self, Keys};
 /// The id the desktop keeps the binding under, as ve-app's portal binding names it.
 const SHORTCUT_ID: &str = "launcher";
 
+/// The Launcher window's size, in points.
+const LAUNCHER_SIZE: (f32, f32) = (640.0, 72.0);
+
 /// The ordinary window the Launcher opens over.
 #[derive(Default)]
 struct Home {
@@ -30,7 +33,7 @@ struct Home {
     status: String,
     /// How many times the shortcut opened the Launcher.
     opens: u32,
-    /// Absent in tests and headless runs, which bind no shortcut.
+    /// Set by `main`; `None` only in `Home::default`, which `main` replaces.
     me: Option<AppHandle<Home>>,
     launcher: Option<AppHandle<Launcher>>,
 }
@@ -160,6 +163,8 @@ fn x11_time() -> Option<u32> {
     conn.flush().ok()?;
     loop {
         if let Event::PropertyNotify(e) = conn.wait_for_event().ok()? {
+            let _ = conn.destroy_window(window);
+            let _ = conn.flush();
             return Some(e.time);
         }
     }
@@ -176,11 +181,11 @@ fn launcher_view(s: &Launcher, cx: &mut Cx<Launcher>) -> El {
     let t = tok::theme(cx.system_dark());
     let field = text_input(&s.query, type_::BODY.lh(26.0))
         .key("query")
-        .label("Search the Index")
+        .label("Find Entries by name")
         .single_line()
         .grow(1.0)
         .color(t.text)
-        .placeholder("Search the Index", t.text_secondary)
+        .placeholder("Find Entries by name", t.text_secondary)
         .on_edit(|s: &mut Launcher| &mut s.query)
         .on_input_key(|s: &mut Launcher, ev: &KeyEvent, tx: &mut Tx| {
             if ev.key != Key::Escape {
@@ -242,7 +247,7 @@ fn main() {
         // windowless Launcher would show without focus the first time on X11.
         let launcher = App::new(AppSpec::new(
             "View Everything Launcher",
-            (640.0, 72.0),
+            LAUNCHER_SIZE,
             Launcher::default,
             launcher_view,
         ))
@@ -295,7 +300,7 @@ mod tests {
     fn launcher() -> Runtime<Launcher> {
         let mut state = Launcher::default();
         state.query.focused = true;
-        let mut rt = Runtime::new(state, launcher_view, (640.0, 72.0), Env::default());
+        let mut rt = Runtime::new(state, launcher_view, LAUNCHER_SIZE, Env::default());
         rt.frame(0.0);
         rt
     }
