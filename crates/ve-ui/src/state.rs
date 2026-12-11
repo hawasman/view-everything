@@ -26,6 +26,8 @@ pub struct State {
     pub startup_problems: Vec<String>,
     /// `None` in a headless run: scenes fill [`State::reading`] instead.
     pub engine: Option<Arc<Engine>>,
+    /// The `table` scene's 200,000 rows (`table::demo`); `None` everywhere else.
+    pub table_demo: Option<crate::table::Table>,
 }
 
 impl Default for State {
@@ -40,6 +42,7 @@ impl Default for State {
             reading: Reading::default(),
             startup_problems: Vec::new(),
             engine: None,
+            table_demo: None,
         }
     }
 }

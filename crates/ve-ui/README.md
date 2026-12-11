@@ -11,6 +11,7 @@ Cutover (#105). It reuses `ve-engine` and `ve-ui-model`; it holds no logic that 
 cargo run -p ve-ui                                  # the window, with the real Index
 cargo run -p ve-ui -- --snap out.png --tree out.json --scene browse --theme dark --size 1440x900 --scale 1
 crates/ve-ui/snap-all.sh /tmp/snaps                 # every page, light and dark (CI runs this)
+cargo run -p ve-ui -- --scene table                 # the shared table over 200,000 rows
 ```
 
 A headless run (`--snap`, `--tree`, `--list-scenes`) starts no Engine, socket or tray: the scene
@@ -35,6 +36,39 @@ In the UI sandbox (see `AGENTS.md`), `VE_BIN=rune` runs this binary and `ui NAME
   Timeline dock, status strip.
 - `pages/`: one module per page, and the registry.
 - `theme.rs`, `widgets.rs`: the tokens and the shared parts every page draws with.
+- `table.rs`, `table/`: the one table every list uses (below).
+- `hooks.rs`: the window's `AppSpec::setup` and `AppSpec::poll`, one dispatcher each.
+
+### The table (`table.rs`)
+
+Every list (Browse, Cleaner, Duplicates, Performance, Apps, Work, Network) is a `table::Table`:
+a sticky header whose columns sort (an arrow on the sorted one), a size bar inside a size cell,
+the row count and the cursor's row, Back to top, hover, the cursor and selection. Only the rows in
+view are built; there is no pager.
+
+- **Rows:** implement `table::Rows` for the page's data: `len`, `cell(id, col)` (text),
+  `bar(id)` (0 to 1, for a column with `bar`), `sorted(col, descending)` (every id in order; runs
+  on a thread of its own) and `inspect(id)` (what the Inspector shows). Ids are `0..len` and
+  stable: a sort reorders positions, never ids.
+- **Columns:** a `&'static [table::Column]`: `title`, `width` (`None` takes the space left),
+  `end` (numbers at the cell's end) and `bar` (needs a `width`).
+- **State:** `Table::new(key, columns, rows)` in the page's state (`key` prefixes every key the
+  table draws: `KEY/r{pos}` rows, `KEY/sort/{col}` headers, `KEY/scroll`, `KEY/top`), and one
+  line in `table::TABLES` so `poll` reaches it. Rows changed (a new Query): build a new `Table`.
+- **Drawing:** `table::view(s, get, get_mut, p)` with `get`/`get_mut` reaching the table in
+  `State`; it fills the height it is given (give its parent `grow(1.0).min_h(0.0)`).
+- **Mouse and keys:** click selects alone, Ctrl+click toggles, Shift+click selects the range;
+  Up, Down, Page Up, Page Down, Home, End move the cursor and select its row (Shift extends, Ctrl
+  moves the cursor only, then Ctrl+Space toggles); Ctrl+A selects every row. The cursor's row is
+  in the Inspector; when the Inspector clears (Esc), the selection does too. The table takes
+  focus on a click and draws no focus ring: the rows show the cursor and selection (#112).
+- **Reading the selection:** `selection()` (count, cursor), `selected_ids()`, `sort()`.
+- **What keeps frames under 8 ms** (#83, #138; 200,000 rows, `--scene table`): rows keyed by
+  position with a fixed `virtual_rows_version` (a sort rekeys nothing), a `memo` per row on
+  (id, selected, cursor) and one per row's text on the id, `virtual_overscan(0.0, 0.0)`, at most
+  32 text cells shaped a frame (rows past that are placeholders that `poll` fills on the next
+  frames), sorts off the UI thread, and a scroll that never runs the view (the visible range is
+  bookkeeping only). Selection is a bit per id, so it survives a sort.
 
 ## Adding a page
 
@@ -54,6 +88,9 @@ In the UI sandbox (see `AGENTS.md`), `VE_BIN=rune` runs this binary and `ui NAME
 - `mod <name>;` and the `PAGES` entry in `src/pages/mod.rs`.
 - A field in `State` (`src/state.rs`) and its `Default`.
 - A scene in `SCENES` (`src/scenes.rs`).
+- A table in `table::TABLES` (`src/table.rs`).
+- A call in `hooks::setup` or `hooks::poll` (`src/hooks.rs`) for a part that needs the waker or
+  a turn at the start of every frame; nothing else takes `AppSpec::setup` or `AppSpec::poll`.
 - A `Page` variant, its name and rail order in `crates/ve-engine/src/ui.rs` (only for a page that
   is new to the window, which also needs ve-app's match arms until Cutover).
 

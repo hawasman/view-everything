@@ -18,6 +18,6 @@ pub const PAGE: PageDef = PageDef {
     view,
 };
 
-fn view(_: &State, _: &mut Cx<State>, p: &Palette) -> El {
-    super::placeholder(&PAGE, p)
+fn view(s: &State, _: &mut Cx<State>, p: &Palette) -> El {
+    crate::table::demo::page(super::placeholder(&PAGE, p), s, p)
 }
