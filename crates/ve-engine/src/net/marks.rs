@@ -88,8 +88,7 @@ impl Marks {
         }
         let b = total(flows, minute.other);
         // With no minutes before it there is nothing to stand out from.
-        let spike = !self.received.is_empty()
-            && (b.received > threshold(&self.received) || b.sent > threshold(&self.sent));
+        let spike = !self.received.is_empty() && (b.received > threshold(&self.received) || b.sent > threshold(&self.sent));
         self.totals.push_back((minute.time, b, spike));
         insert(&mut self.received, b.received);
         insert(&mut self.sent, b.sent);

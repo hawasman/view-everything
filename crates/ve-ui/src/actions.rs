@@ -280,6 +280,14 @@ fn start_trash(s: &mut State, paths: Vec<PathBuf>) {
         move || engine.move_to_trash(paths),
         |s, trashed| {
             s.actions.trashing = false;
+            // The Inspector no longer shows an Entry that went to the Trash.
+            let gone = s
+                .selection
+                .as_ref()
+                .is_some_and(|sel| sel.kind == "Entry" && trashed.moved.iter().any(|m| std::path::Path::new(&sel.id).starts_with(m)));
+            if gone {
+                s.selection = None;
+            }
             say(s, trash::message(&trashed.moved, trashed.missing.len(), trashed.error()));
         },
     );

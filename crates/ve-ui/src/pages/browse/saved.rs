@@ -160,7 +160,7 @@ impl SavedDialog {
             .w_full()
             .gap(theme::INNER)
             .center_y()
-            .child(controls::field_box(field, p))
+            .child(row().grow(1.0).min_w(0.0).child(controls::field_box(field, p)))
             .child(widgets::button(
                 "browse/saved/save",
                 if renaming.is_some() { "Rename" } else { "Save current" },
