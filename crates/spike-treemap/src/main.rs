@@ -354,6 +354,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(treemap)
 }
 
+/// How many times [`layout_bench`] lays out each zoom level.
+const BENCH_RUNS: usize = 20;
+
 /// The env var `VE_SPIKE_LAYOUT_BENCH`: no window; times `layout` alone, with no Rune, at the
 /// sandbox's canvas size for each zoom level from the whole Index down to a Package, so a zoom's
 /// frame time splits into the model's layout and Rune's frame.
@@ -369,18 +372,21 @@ fn layout_bench(entries: usize) {
     for level in ["Index", "Location", "Area", "Project", "Package"] {
         let mut times: Vec<f64> = Vec::new();
         let mut tiles = Vec::new();
-        for _ in 0..5 {
+        for _ in 0..BENCH_RUNS {
             let started = Instant::now();
             tiles = layout(&model.index, &model.filter, &model.categories, root, area, DEFAULT_DEPTH);
             times.push(started.elapsed().as_secs_f64() * 1e3);
         }
         times.sort_by(f64::total_cmp);
+        // Nearest-rank percentiles.
+        let at = |p: f64| times[((p * times.len() as f64).ceil() as usize).clamp(1, times.len()) - 1];
         println!(
-            "layout-bench: {level}: {} tiles, min {:.1} ms, median {:.1} ms, max {:.1} ms",
+            "layout-bench: {level}: {} tiles, min {:.1} ms, median {:.1} ms, p95 {:.1} ms, max {:.1} ms",
             tiles.len(),
             times[0],
-            times[2],
-            times[4]
+            at(0.5),
+            at(0.95),
+            times[times.len() - 1]
         );
         // One level down: the largest folder directly under this root (tiles come largest first).
         let Some(next) = tiles.iter().find(|t| t.is_dir && t.parent.is_none() && t.more.is_none()) else {

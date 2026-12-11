@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use ve_core::{Category, CategoryMap, EntryId, Filter, Index, OwnerKind};
+use ve_core::{Category, CategoryMap, EntryId, Filter, Index, NameReader, OwnerKind};
 use ve_engine::Shared;
 use ve_engine::view::{Focus, View};
 
@@ -259,13 +259,27 @@ pub fn layout(index: &Index, filter: &Filter, categories: &CategoryMap, root: Fo
 /// Folders take the colour of what is inside them: shown as a block, or as the tint behind
 /// their children. Every tile learns its Owner kind here too.
 fn colour_folders(tiles: &mut [Tile], index: &Index, filter: &Filter, categories: &CategoryMap) {
-    for tile in tiles.iter_mut() {
-        if tile.is_dir {
-            tile.category = dominant_category(index, filter, categories, tile.id);
+    // Sampling each folder's Entries costs the most at the Index and Location levels (thousands
+    // of folders), so the tiles are split over the cores, each with its own name reader.
+    let threads = thread::available_parallelism().map_or(1, |n| n.get());
+    let chunk = tiles.len().div_ceil(threads).max(COLOUR_CHUNK);
+    thread::scope(|scope| {
+        for part in tiles.chunks_mut(chunk) {
+            scope.spawn(move || {
+                let mut names = NameReader::default();
+                for tile in part {
+                    if tile.is_dir {
+                        tile.category = sample_category(index, filter, categories, tile.id, &mut names);
+                    }
+                    tile.owner = index.entry_owner(tile.id).map(|o| o.kind);
+                }
+            });
         }
-        tile.owner = index.entry_owner(tile.id).map(|o| o.kind);
-    }
+    });
 }
+
+/// Fewest tiles worth a thread of their own when colouring folders.
+const COLOUR_CHUNK: usize = 256;
 
 /// [`layout`] without the folder colours (they cost the most, and need no consistent Index).
 fn layout_tiles(index: &Index, filter: &Filter, categories: &CategoryMap, root: Focus, rect: Rect, depth: u8) -> Vec<Tile> {
@@ -353,6 +367,11 @@ const SAMPLE: usize = 200;
 
 /// The Category with the most On-disk Size among the first files found under `dir`.
 pub fn dominant_category(index: &Index, filter: &Filter, categories: &CategoryMap, dir: EntryId) -> Category {
+    sample_category(index, filter, categories, dir, &mut NameReader::default())
+}
+
+/// [`dominant_category`], decoding names through `names`.
+fn sample_category(index: &Index, filter: &Filter, categories: &CategoryMap, dir: EntryId, names: &mut NameReader) -> Category {
     let mut bytes = [0u64; Category::ALL.len()];
     let mut stack = vec![dir];
     let mut seen = 0;
@@ -365,7 +384,7 @@ pub fn dominant_category(index: &Index, filter: &Filter, categories: &CategoryMa
             if index.is_dir(child) {
                 stack.push(child);
             } else {
-                let category = categories.of_name(&index.name(child));
+                let category = categories.of_name(index.name_in(child, names));
                 bytes[category as usize] += index.on_disk(child);
             }
             if seen >= SAMPLE {
@@ -881,6 +900,84 @@ mod tests {
             if let Some(p) = t.parent {
                 assert!(p < i && tiles[p].subdivided);
             }
+        }
+    }
+
+    /// The layout before folder colouring was parallelised (#137): every folder sampled in turn,
+    /// decoding each name on its own.
+    fn serial_layout(index: &Index, filter: &Filter, categories: &CategoryMap, root: Focus, area: Rect) -> Vec<Tile> {
+        let mut tiles = layout_tiles(index, filter, categories, root, area, DEFAULT_DEPTH);
+        for tile in &mut tiles {
+            if tile.is_dir {
+                let mut bytes = [0u64; Category::ALL.len()];
+                let mut stack = vec![tile.id];
+                let mut seen = 0;
+                while let Some(id) = stack.pop() {
+                    for child in index.children(id) {
+                        if !filter.is_shown(child) {
+                            continue;
+                        }
+                        seen += 1;
+                        if index.is_dir(child) {
+                            stack.push(child);
+                        } else {
+                            bytes[categories.of_name(&index.name(child)) as usize] += index.on_disk(child);
+                        }
+                        if seen >= SAMPLE {
+                            stack.clear();
+                            break;
+                        }
+                    }
+                }
+                tile.category = Category::ALL[(0..bytes.len()).max_by_key(|&i| bytes[i]).unwrap_or(0)];
+            }
+            tile.owner = index.entry_owner(tile.id).map(|o| o.kind);
+        }
+        tiles
+    }
+
+    #[test]
+    fn tiles_and_colours_match_the_serial_layout() {
+        let dir = ve_core::EntryMeta {
+            is_dir: true,
+            ..Default::default()
+        };
+        let exts = ["mp4", "jpg", "rs", "zip", "pdf", "flac", "bin", "txt"];
+        let mut seed = 7u64;
+        let (index, root) = world(|index, root| {
+            for a in 0..12 {
+                let area = index.insert(root, &format!("area{a}"), dir);
+                for p in 0..30 {
+                    let project = index.insert(area, &format!("p{p}"), dir);
+                    for k in 0..6 {
+                        let package = index.insert(project, &format!("k{k}"), dir);
+                        for f in 0..40 {
+                            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                            let ext = exts[(seed >> 33) as usize % exts.len()];
+                            let size = 1024 + (seed >> 40) % (1 << 22) * (a + 1);
+                            index.insert(package, &format!("f{f}.{ext}"), file(size));
+                        }
+                    }
+                }
+            }
+        });
+        let filter = Filter::compute(&index, None);
+        let categories = CategoryMap::default();
+        for (focus, area) in [
+            (Focus::Index, rect(1416.0, 848.0)),
+            (Focus::Folder(root), rect(1416.0, 848.0)),
+            (Focus::Folder(root), rect(3000.0, 2000.0)),
+        ] {
+            let tiles = layout(&index, &filter, &categories, focus, area, DEFAULT_DEPTH);
+            // Enough folder tiles to be split over several threads.
+            assert!(tiles.iter().filter(|t| t.is_dir).count() > 2 * COLOUR_CHUNK);
+            let serial = serial_layout(&index, &filter, &categories, focus, area);
+            let key = |t: &Tile| (t.rect, t.id, t.is_dir, t.category, t.owner, t.subdivided, t.level, t.more, t.parent);
+            assert_eq!(
+                tiles.iter().map(key).collect::<Vec<_>>(),
+                serial.iter().map(key).collect::<Vec<_>>()
+            );
+            assert!(tiles.iter().any(|t| t.is_dir && t.category != Category::Other));
         }
     }
 }
