@@ -379,7 +379,7 @@ pub(crate) struct Store {
     process_io: AtomicBool,
     wake: Condvar,
     /// The Timeline on disk, once [`Perf::open_disk`] gave it a folder.
-    disk: Mutex<Option<disk::Disk>>,
+    disk: Mutex<Option<disk::Folder>>,
     repaint: Repaint,
 }
 
@@ -489,7 +489,9 @@ impl Perf {
     /// The per-minute rollups on disk from `from` to `to` (inclusive, by minute start), oldest
     /// first; none without a folder.
     pub fn minutes(&self, from: i64, to: i64) -> Vec<Minute> {
-        self.inner.disk.lock().as_ref().map_or_else(Vec::new, |d| d.minutes(from, to))
+        // Read outside the lock, so a long range never holds up the recorder.
+        let dir = self.inner.disk.lock().as_ref().map(|d| d.dir().to_path_buf());
+        dir.map_or_else(Vec::new, |dir| disk::minutes(&dir, from, to))
     }
 
     /// The newest sample, if any second of the last hour was recorded.
@@ -645,7 +647,7 @@ impl Store {
     /// Starts keeping the Timeline in folder `dir`; see [`Perf::open_disk`]. Cheap: what is
     /// there already is read by [`Store::load_disk`].
     pub(crate) fn attach_disk(&self, dir: std::path::PathBuf, cap: u64) {
-        *self.disk.lock() = Some(disk::Disk::new(dir, cap));
+        *self.disk.lock() = Some(disk::Folder::new(dir, cap));
     }
 
     /// Loads the newest hour recorded in the Timeline folder before the samples recorded

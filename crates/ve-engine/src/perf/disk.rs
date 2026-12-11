@@ -22,7 +22,7 @@ pub const CAP: u64 = 200 * 1024 * 1024;
 /// How long per-minute rollups are kept: 30 days.
 pub const MINUTES_SPAN: i64 = 30 * 86_400;
 
-/// The processes and Programs a rollup keeps, the busiest first.
+/// The processes a rollup keeps, by CPU and by bytes moved, the busiest first.
 const TOP: usize = 10;
 
 const HOUR: i64 = 3600;
@@ -52,7 +52,7 @@ pub struct Minute {
     pub sent: Option<u64>,
     /// The busiest processes: mean CPU share over the minute's process tables.
     pub processes: Vec<MinuteProcess>,
-    /// The Programs that moved the most bytes over the minute.
+    /// The Processes that moved the most bytes over the minute.
     pub traffic: Vec<ProcessTraffic>,
 }
 
@@ -127,7 +127,7 @@ struct Log {
 }
 
 /// The logs of one Timeline folder and the open ones.
-pub(crate) struct Disk {
+pub(crate) struct Folder {
     dir: PathBuf,
     cap: u64,
     /// The open log of seconds, the minute of records not written to it yet and the sample
@@ -162,15 +162,15 @@ fn logs(dir: &Path, prefix: &str) -> Vec<(i64, PathBuf)> {
     found
 }
 
-/// Each line of `path` that reads as a `T`, up to where a crash cut a member short; an
-/// unreadable line is skipped.
-fn lines<T: serde::de::DeserializeOwned>(path: &Path) -> impl Iterator<Item = T> {
+/// Each line of `path` as a `T`, `None` where a line does not read as one, up to where a
+/// crash cut a member short.
+fn lines<T: serde::de::DeserializeOwned>(path: &Path) -> impl Iterator<Item = Option<T>> {
     File::open(path)
         .ok()
         .into_iter()
         .flat_map(|f| BufReader::new(MultiGzDecoder::new(BufReader::new(f))).lines())
         .map_while(Result::ok)
-        .filter_map(|l| serde_json::from_str(&l).ok())
+        .map(|l| serde_json::from_str(&l).ok())
 }
 
 /// `value` as one JSON line.
@@ -218,6 +218,11 @@ pub(crate) fn load(dir: &Path) -> (Vec<Arc<Sample>>, Option<i64>) {
     for (_, path) in logs(dir, SECONDS) {
         let mut prev: Option<Arc<Sample>> = None;
         for record in lines::<RecordIn>(&path) {
+            // A `Same` after an unreadable line would name the wrong table: skip until a full one.
+            let Some(record) = record else {
+                prev = None;
+                continue;
+            };
             let p = prev.as_deref();
             let (Some(processes), Some(connections), Some(traffic)) = (
                 table_in(record.processes, p.map(|s| &s.processes)),
@@ -252,7 +257,7 @@ pub(crate) fn load(dir: &Path) -> (Vec<Arc<Sample>>, Option<i64>) {
     }
     let rolled = logs(dir, MINUTES)
         .last()
-        .and_then(|(_, path)| lines::<Minute>(path).map(|m| m.time).max());
+        .and_then(|(_, path)| lines::<Minute>(path).flatten().map(|m| m.time).max());
     (samples, rolled)
 }
 
@@ -261,11 +266,11 @@ pub(crate) fn minute_of(time: i64) -> i64 {
     start_of(time, 60)
 }
 
-impl Disk {
+impl Folder {
     /// The Timeline folder `dir` (made if missing), capped at `cap` bytes.
-    pub(crate) fn new(dir: PathBuf, cap: u64) -> Disk {
+    pub(crate) fn new(dir: PathBuf, cap: u64) -> Folder {
         let _ = fs::create_dir_all(&dir);
-        Disk {
+        Folder {
             dir,
             cap,
             seconds: None,
@@ -384,19 +389,20 @@ impl Disk {
             }
         }
     }
+}
 
-    /// The rollups from `from` to `to` (inclusive, by minute start), oldest first.
-    pub(crate) fn minutes(&self, from: i64, to: i64) -> Vec<Minute> {
-        let mut found: Vec<Minute> = logs(&self.dir, MINUTES)
-            .into_iter()
-            .filter(|(start, _)| start_of(*start, DAY) + DAY > from && *start <= to)
-            .flat_map(|(_, path)| lines::<Minute>(&path).collect::<Vec<_>>())
-            .filter(|m| (from..=to).contains(&m.time))
-            .collect();
-        found.sort_by_key(|m| m.time);
-        found.dedup_by_key(|m| m.time);
-        found
-    }
+/// The rollups in Timeline folder `dir` from `from` to `to` (inclusive, by minute start),
+/// oldest first.
+pub(crate) fn minutes(dir: &Path, from: i64, to: i64) -> Vec<Minute> {
+    let mut found: Vec<Minute> = logs(dir, MINUTES)
+        .into_iter()
+        .filter(|(start, _)| start_of(*start, DAY) + DAY > from && *start <= to)
+        .flat_map(|(_, path)| lines::<Minute>(&path).flatten().collect::<Vec<_>>())
+        .filter(|m| (from..=to).contains(&m.time))
+        .collect();
+    found.sort_by_key(|m| m.time);
+    found.dedup_by_key(|m| m.time);
+    found
 }
 
 /// The rollup of `minute` from its seconds' samples; `None` when it has none.
