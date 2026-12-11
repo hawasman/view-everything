@@ -85,10 +85,12 @@ jobs:
 
   # macOS apart, after `build`: this repository gets one macOS runner at a time, and a macOS job
   # queued beside another waited for it until GitHub cancelled it at 15 minutes, never started
-  # (#145). After `build`, the macOS build job has given the runner back.
+  # (#145). After `build`, the macOS build job has given the runner back. It runs whatever
+  # `build` found: snapshots are their own check.
   snap-macos:
     name: snap (macos-15)
     needs: build
+    if: ${{ !cancelled() }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
