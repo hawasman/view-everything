@@ -186,7 +186,7 @@ fn frame_times() {
         clock += DT;
         rt.frame(clock);
         let ms = start.elapsed().as_secs_f64() * 1e3;
-        if ms > 6.0 {
+        if ms > 4.0 {
             let s = rt.stats;
             println!(
                 "  {ms:.2} ms: {} rebuilds, {} remounts, {} relayouts, {} shaped, {} layout nodes",
@@ -201,9 +201,17 @@ fn frame_times() {
         ms
     };
     let report = |name: &str, ms: Vec<f64>| {
-        let max = ms.iter().copied().fold(0.0, f64::max);
-        let over = ms.iter().filter(|&&m| m > 8.0).count();
-        println!("{name}: {} frames, max {max:.2} ms, {over} over 8 ms", ms.len());
+        let mut v = ms.clone();
+        v.sort_by(f64::total_cmp);
+        let over = v.iter().filter(|&&m| m > 8.0).count();
+        let at = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
+        println!(
+            "{name}: {} frames, p50 {:.2}, p95 {:.2}, max {:.2} ms, {over} over 8 ms",
+            v.len(),
+            at(0.5),
+            at(0.95),
+            at(1.0)
+        );
     };
     let wheel: Vec<f64> = (0..600).map(|_| timed(&mut rt, &mut |rt| rt.wheel(700.0, 500.0, 120.0))).collect();
     report("wheel down", wheel);

@@ -69,7 +69,7 @@ view are built; there is no pager.
 - **What keeps frames under 8 ms** (#83, #138; 200,000 rows, `--scene table`): rows keyed by
   position with a fixed `virtual_rows_version` (a sort rekeys nothing), a `memo` per row on
   (id, selected, cursor, theme) and one per row's text on the id, `virtual_overscan(0.0, 0.0)`, at most
-  32 text cells shaped a frame (rows past that are placeholders that `poll` fills on the next
+  15 text cells shaped a frame (rows past that are placeholders that `poll` fills on the next
   frames), sorts off the UI thread, and a scroll that never runs the view (the visible range is
   bookkeeping only). Selection is a bit per id, so it survives a sort.
 

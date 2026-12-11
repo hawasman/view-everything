@@ -29,8 +29,9 @@ pub use selection::Selection;
 /// Text cells a frame shapes in full (unlimited headless, where `--snap` draws one frame), across a table's rows. Rune costs about 0.12 to 0.2 ms per
 /// mounted row with text at an idle clock (#83); rows past the budget are placeholders (height,
 /// fill, no text) and come in full on the next frames, so a frame that brings in a whole viewport
-/// (a jump, Page Down, a finished sort) spreads over two or three frames under 8 ms (#138).
-const CELLS_PER_FRAME: usize = 32;
+/// (a jump, Page Down, a finished sort) spreads over three frames. 15 cells (five rows of three
+/// columns) is what kept Page Down near 8 ms in the window (#88); 32, the spike's, went to 10.
+const CELLS_PER_FRAME: usize = 15;
 
 fn cells_per_frame() -> usize {
     if rune::is_headless() { usize::MAX } else { CELLS_PER_FRAME }
