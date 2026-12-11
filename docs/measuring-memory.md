@@ -19,7 +19,8 @@ target/release/examples/gen_index 5000000 /path/to/scratch/index-5m.bin syntheti
 target/release/examples/mem_report /path/to/scratch/index-5m.bin [/path/to/a/real/folder]
 ```
 
-- **What it measures:** it loads the Index, then builds what the engine keeps beside it: FileOrder, a View for the empty Query, for `ext:mp4` and for the name Query `file-4999`, Category sums and the Duplicates search.
+- **What it measures:** it loads the Index, saves it unchanged, makes 1,000 inserts with no `idle()` after them (as Live and journal polls do) and saves again, then builds what the engine keeps beside it: FileOrder, a View for the empty Query, for `ext:mp4` and for the name Query `file-4999`, Category sums and the Duplicates search.
+- **The save check:** below the table it says whether the unchanged save is byte for byte the file it loaded. For an Index of the current format (9) it must be; one of format 5 to 8 is converted on load, so its save differs.
 - **Not the Treemap layout:** the Treemap is the window's, so `mem_report` does not build it. Its size follows the window and the Depth, not the Index: at most `MAX_TILES` (15,000, in `crates/ve-app/src/treemap.rs`) tiles of 72 bytes, about 1 MiB. The figures on #31 were taken by counting the tiles of a layout of an Index of `/usr`; the synthetic Index lays out as a single tile, its 50k equal folders each below the minimum tile size.
 - **With a folder:** it also adds the folder as a second Location and Syncs it, to show what a Sync leaves on top of a loaded Index.
 - **The table:** each row gives how long the phase took, the heap bytes held, the peak while building, live heap, and RSS before and after `malloc_trim`. A counting global allocator supplies the heap figures.
