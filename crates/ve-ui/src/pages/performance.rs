@@ -673,6 +673,7 @@ pub fn scene(s: &mut State) {
     s.performance.lane = Lane {
         peaks: Arc::new(peaks),
         recorded: 3480,
+        from: now - ve_engine::perf::SPAN + 1,
         now,
     };
     s.performance.show(Some(sample), Some(processes.clone()));
