@@ -384,9 +384,11 @@ impl Trash {
                     "Move these items to Trash?"
                 })
                 .description(format!(
-                    "{}, {} on disk. They can be restored from the Trash, and keep using space until the Trash is emptied.",
+                    "{}, {} on disk. {} can be restored from the Trash, and keep{} using space until the Trash is emptied.",
                     format::counted(items.len() as u64, "item"),
-                    format::size(total)
+                    format::size(total),
+                    if items.len() == 1 { "It" } else { "They" },
+                    if items.len() == 1 { "s" } else { "" }
                 ))
                 .child(list)
                 .ok_text("Move to Trash")

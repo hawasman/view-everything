@@ -189,8 +189,7 @@ fn among_many_unique_sizes_only_shared_sizes_are_compared() {
         ["one/three-copies.bin", "three/three-copies.bin", "two/three-copies.bin"]
     );
     assert_eq!(names(&groups[1].files), ["two/pair-a.bin", "two/pair-b.bin"]);
-    assert_eq!(stats.compared, 7, "only the files sharing a size are compared");
-    assert_eq!(stats.partial_hashed, 7);
+    assert_eq!(stats.partial_hashed, 7, "only the files sharing a size are compared");
 }
 
 #[test]

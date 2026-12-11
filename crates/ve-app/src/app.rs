@@ -2132,8 +2132,9 @@ impl Shell {
             )
         };
         let summary = format!(
-            "{} Entries · Filtered Size {} · sorted by {}",
+            "{} {} · Filtered Size {} · sorted by {}",
             format::count(entries),
+            if entries == 1 { "Entry" } else { "Entries" },
             format::size(total),
             if self.show_tree { tree_sort } else { "On-disk Size" }
         );

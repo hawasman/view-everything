@@ -751,13 +751,8 @@ impl Render for CleanerPage {
         } else if self.shared.cleaner.paused() {
             Some("The search was cancelled.".into_any_element())
         } else {
-            Some(
-                format!(
-                    "{} Cleanables found",
-                    format::count((self.cleanables.len() + self.admin.len()) as u64)
-                )
-                .into_any_element(),
-            )
+            let n = self.cleanables.len() + self.admin.len();
+            Some(format!("{} found", format::counted(n as u64, "Cleanable")).into_any_element())
         };
         let search_row = h_flex()
             .flex_none()
