@@ -74,8 +74,11 @@ jobs:
       - run: cargo build --locked -p ve-ui
       - name: Snapshots of every page
         shell: bash
+        # Each command has its own deadline in the script (SNAP_TIMEOUT); this one bounds the step.
+        timeout-minutes: 20
         run: crates/ve-ui/snap-all.sh target/snaps target/debug/view-everything-rune
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: snaps-${{ matrix.os }}
           path: target/snaps
