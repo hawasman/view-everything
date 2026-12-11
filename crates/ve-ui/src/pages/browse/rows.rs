@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering as Atomic};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
+use crate::theme;
 use ve_core::snapshot::Comparison;
 use ve_core::{EntryId, Index};
 use ve_engine::Shared;
@@ -50,9 +51,9 @@ pub const FLAT_COLUMNS: &[Column] = &[
 
 pub const TREE_COLUMNS: &[Column] = &[
     column("Name", None, false, false),
-    column("On disk", Some(76.0), true, false),
-    column("Size", Some(76.0), true, false),
-    column("%", Some(88.0), true, true),
+    column("On disk", Some(72.0), true, false),
+    column("Size", Some(72.0), true, false),
+    column("%", Some(80.0), true, true),
     column("Files", Some(64.0), true, false),
     column("Modified", Some(120.0), false, false),
 ];
@@ -60,13 +61,23 @@ pub const TREE_COLUMNS: &[Column] = &[
 /// The tree's columns while comparing with a Snapshot: Change last.
 pub const TREE_COLUMNS_CHANGE: &[Column] = &[
     column("Name", None, false, false),
-    column("On disk", Some(76.0), true, false),
-    column("Size", Some(76.0), true, false),
-    column("%", Some(88.0), true, true),
+    column("On disk", Some(72.0), true, false),
+    column("Size", Some(72.0), true, false),
+    column("%", Some(80.0), true, true),
     column("Files", Some(64.0), true, false),
     column("Modified", Some(120.0), false, false),
     column("Change", Some(112.0), true, false),
 ];
+
+/// The least room the tree's Name keeps, indent and chevron included, as rc.1's tree did (#152).
+const NAME_MIN: f32 = 144.0;
+
+/// The least width a tree with `columns` fits in with [`NAME_MIN`] left for the Name: the
+/// fixed columns, the gaps between the cells and the row's padding.
+pub fn tree_min_w(columns: &[Column]) -> f32 {
+    let fixed: f32 = columns.iter().filter_map(|c| c.width).sum();
+    fixed + (columns.len() - 1) as f32 * theme::GAP + 2.0 * theme::GAP + NAME_MIN
+}
 
 /// The Change column's place in [`TREE_COLUMNS_CHANGE`].
 #[cfg(test)]

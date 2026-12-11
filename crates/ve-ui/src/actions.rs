@@ -114,12 +114,13 @@ pub fn open_menu(s: &mut State, ids: Vec<EntryId>, last: EntryId, at: PointerPre
     let Some(engine) = s.engine.clone() else { return };
     s.actions.menu = None;
     let mounted = s.reading.settings.mounted.clone().unwrap_or_default();
+    let keys = s.page == Page::Browse;
     later(
         "entry menu",
         move || menu::Facts::read(&engine, ids, last, &mounted),
         move |s, facts| {
             if let Some(facts) = facts {
-                s.actions.menu = Some(Menu { at, facts });
+                s.actions.menu = Some(Menu { at, facts, keys });
             }
         },
     );

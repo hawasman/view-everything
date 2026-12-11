@@ -214,7 +214,36 @@ fn view(s: &State, cx: &mut Cx<State>, p: &Palette) -> El {
         page = page.child(note);
     }
     let empty = st.table.as_ref().is_none_or(|t| t.len() == 0);
-    if empty {
+    let query = s.query.text.trim();
+    if empty && st.look.searched && !st.look.hashing && !query.is_empty() {
+        // The list follows the Query, as rc.1's did: say the Query is what hides them, and offer the
+        // way back (#152).
+        page = page.child(
+            row()
+                .key("duplicates/empty")
+                .w_full()
+                .gap(theme::GAP)
+                .center_y()
+                .child(
+                    text(format!("No Duplicates match the Query “{query}”."))
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap()
+                        .font(theme::BODY)
+                        .color(p.muted),
+                )
+                .child(widgets::button(
+                    "duplicates/clear-query",
+                    "Clear Query",
+                    Button::Secondary,
+                    false,
+                    p,
+                    |s: &mut State, _: &mut Tx| {
+                        let _ = crate::commands::run(s, ve_engine::ui::Command::Query(String::new()));
+                    },
+                )),
+        );
+    } else if empty {
         let words = if st.look.hashing || !st.look.searched {
             "No Duplicates found yet."
         } else {
