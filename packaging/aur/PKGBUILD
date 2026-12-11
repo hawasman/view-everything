@@ -37,7 +37,7 @@ build() {
   export CARGO_TARGET_DIR=target
   # The package manager updates this build: no update checks.
   cargo build --release --frozen -p ve-app --no-default-features
-  cargo build --release --frozen -p ve-cli -p ve-fanotify
+  cargo build --release --frozen -p ve-cli -p ve-fanotify -p ve-nettrace
 }
 
 package() {
@@ -47,6 +47,9 @@ package() {
   install -Dm755 target/release/ve-fanotify "$pkgdir/usr/libexec/view-everything/ve-fanotify"
   install -Dm644 packaging/linux/org.view-everything.fanotify.policy \
     "$pkgdir/usr/share/polkit-1/actions/org.view-everything.fanotify.policy"
+  install -Dm755 target/release/ve-nettrace "$pkgdir/usr/libexec/view-everything/ve-nettrace"
+  install -Dm644 packaging/linux/org.view-everything.nettrace.policy \
+    "$pkgdir/usr/share/polkit-1/actions/org.view-everything.nettrace.policy"
   install -Dm644 packaging/linux/io.github.hawasman.view-everything.desktop \
     "$pkgdir/usr/share/applications/io.github.hawasman.view-everything.desktop"
   install -Dm644 packaging/icons/view-everything.svg \

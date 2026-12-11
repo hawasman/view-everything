@@ -52,3 +52,30 @@ jobs:
           libwayland-dev libxcb1-dev libvulkan-dev libegl1-mesa-dev libfontconfig1-dev libfreetype6-dev
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --no-fail-fast
+
+  # The Rune window (crates/ve-ui) draws every page headless, light and dark, with its element
+  # tree: one command per page. Software rendering where the runner has no GPU (lavapipe on Linux).
+  snap:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux libraries and a software Vulkan driver
+        if: runner.os == 'Linux'
+        run: >
+          sudo apt-get update && sudo apt-get install -y pkg-config libxkbcommon-dev libxkbcommon-x11-dev
+          libwayland-dev libxcb1-dev libvulkan-dev libegl1-mesa-dev libfontconfig1-dev libfreetype6-dev
+          mesa-vulkan-drivers
+      - run: cargo build --locked -p ve-ui
+      - name: Snapshots of every page
+        shell: bash
+        run: crates/ve-ui/snap-all.sh target/snaps target/debug/view-everything-rune
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snaps-${{ matrix.os }}
+          path: target/snaps

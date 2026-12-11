@@ -95,6 +95,7 @@ pub(crate) fn sockets(root: &Path) -> Reading<Vec<Socket>> {
                     (Protocol::Tcp, Some(counts)) if row.inode != 0 => counts.get(&row.inode).copied(),
                     _ => None,
                 },
+                program: None,
             });
         }
     }
@@ -175,6 +176,8 @@ fn find_holders(root: &Path, user: u32, wanted: &mut HashMap<u64, Vec<usize>>, s
             continue;
         }
         let Ok(fds) = fs::read_dir(entry.path().join("fd")) else { continue };
+        // Read once per process, and only for one holding a wanted socket.
+        let mut program: Option<Option<Arc<str>>> = None;
         for fd in fds.flatten() {
             let Ok(target) = fs::read_link(fd.path()) else { continue };
             let Some(inode) = target
@@ -184,8 +187,10 @@ fn find_holders(root: &Path, user: u32, wanted: &mut HashMap<u64, Vec<usize>>, s
                 continue;
             };
             if let Some(indices) = wanted.remove(&inode) {
+                let program = program.get_or_insert_with(|| executable(&entry.path())).clone();
                 for i in indices {
                     sockets[i].holder = SocketHolder::Pid(pid);
+                    sockets[i].program.clone_from(&program);
                 }
                 if wanted.is_empty() {
                     return;
@@ -193,6 +198,14 @@ fn find_holders(root: &Path, user: u32, wanted: &mut HashMap<u64, Vec<usize>>, s
             }
         }
     }
+}
+
+/// The executable `/proc/<pid>` (`dir`) runs, its Program; `None` where it cannot be read (a
+/// kernel thread). One replaced since it started reads without the kernel's " (deleted)".
+fn executable(dir: &Path) -> Option<Arc<str>> {
+    let target = fs::read_link(dir.join("exe")).ok()?;
+    let path = target.to_str()?;
+    Some(path.strip_suffix(" (deleted)").unwrap_or(path).into())
 }
 
 /// The user this process runs as.

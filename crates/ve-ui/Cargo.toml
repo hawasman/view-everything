@@ -1,0 +1,20 @@
+[package]
+name = "ve-ui"
+description = "The View Everything window on Rune (ADR-0018), beside ve-app until Cutover (#105)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "view-everything-rune"
+path = "src/main.rs"
+
+[dependencies]
+chrono = "0.4.45"
+# `tooling` keeps `--snap`, `--tree` and `--scene` in release builds (the UI sandbox and CI run them).
+rune = { git = "https://github.com/anomalyco/rune", rev = "f178aaec3722c77d6d75fb6ad02a2e789c9ab7ff", features = ["tooling"] }
+ve-core = { path = "../ve-core" }
+ve-engine = { path = "../ve-engine" }
+ve-scan = { path = "../ve-scan" }
+ve-ui-model = { path = "../ve-ui-model", default-features = false }

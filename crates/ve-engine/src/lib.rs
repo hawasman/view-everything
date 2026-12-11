@@ -235,6 +235,9 @@ pub struct Engine {
     pub net: net::Net,
     /// The Apps Module's installed programs (`apps.list`).
     pub apps: apps::Apps,
+    /// The Traffic helper while it runs (`set_net_helper`), and whether it ended on its own.
+    net_helper: Mutex<Option<net::helper::NetHelper>>,
+    net_helper_ended: Arc<AtomicBool>,
 }
 
 impl Engine {
@@ -337,7 +340,7 @@ impl Engine {
         // App-started Tasks pause while the samples say the machine is busy.
         busy::start(&perf.store(), shared.tasks.clone());
         Engine {
-            net: net::Net::new(&perf),
+            net: net::Net::with_owners(&perf, Some(program_owners(shared.clone()))),
             perf,
             shared,
             commands,
@@ -345,6 +348,8 @@ impl Engine {
             newest_query,
             indexer: Mutex::new(Some(indexer)),
             apps: apps::Apps::new(),
+            net_helper: Mutex::new(None),
+            net_helper_ended: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -438,6 +443,8 @@ impl Engine {
     pub fn shutdown(&self) {
         // The Timeline's unwritten seconds, before a save that can take seconds.
         self.perf.flush();
+        // The Traffic helper ends with the app.
+        self.net_helper.lock().take();
         if self.is_busy() {
             if let Some(path) = &self.shared.index_path {
                 let _saving = self.shared.saving.lock();
@@ -884,6 +891,16 @@ pub fn folder_of(index: &Index, entry: EntryId) -> EntryId {
     } else {
         index.parent(entry).unwrap_or(entry)
     }
+}
+
+/// Finds a Program's Owner (CONTEXT.md) in the Index: the Owner of its executable's Entry.
+/// An executable not indexed (its Volume not indexed yet) has none.
+fn program_owners(shared: Arc<Shared>) -> net::Owners {
+    Box::new(move |exe| {
+        let index = shared.index.read();
+        let id = index.find_path(Path::new(exe))?;
+        Some(index.entry_owner(id)?.name.as_str().into())
+    })
 }
 
 /// Syncs the folder of `entry` (its parent, for a file) alone, as a cancellable Task.

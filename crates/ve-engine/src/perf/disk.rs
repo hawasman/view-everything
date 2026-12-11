@@ -5,7 +5,7 @@
 //! bytes, the oldest log dropped first. A member cut short by a crash ends its log there.
 
 use super::{ProcessId, Processes, Reading, SPAN, Sample};
-use crate::net::{Connections, ProcessTraffic, Traffic};
+use crate::net::{Bytes, Connections, Flow, Traffic};
 use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
@@ -22,8 +22,11 @@ pub const CAP: u64 = 200 * 1024 * 1024;
 /// How long per-minute rollups are kept: 30 days.
 pub const MINUTES_SPAN: i64 = 30 * 86_400;
 
-/// The processes a rollup keeps, by CPU and by bytes moved, the busiest first.
+/// The processes a rollup keeps, by CPU.
 const TOP: usize = 10;
+
+/// The Program and Destination pairs a rollup keeps, by bytes moved.
+const TOP_FLOWS: usize = 20;
 
 const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
@@ -52,8 +55,14 @@ pub struct Minute {
     pub sent: Option<u64>,
     /// The busiest processes: mean CPU share over the minute's process tables.
     pub processes: Vec<MinuteProcess>,
-    /// The Processes that moved the most bytes over the minute.
-    pub traffic: Vec<ProcessTraffic>,
+    /// The Programs and Destinations that moved the most bytes over the minute, from the
+    /// traffic tables read in it; `None` when none was read (or in a log written before Traffic
+    /// was kept per Program).
+    #[serde(default)]
+    pub flows: Option<Vec<Flow>>,
+    /// What the other Programs and Destinations moved.
+    #[serde(default)]
+    pub other: Bytes,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -457,6 +466,7 @@ pub(crate) fn roll_up(minute: i64, samples: &[Arc<Sample>]) -> Option<Minute> {
             }
         }
         if let Reading::Value(table) = &s.traffic
+            && (minute..minute + 60).contains(&table.time)
             && traffic.last().is_none_or(|l| !Arc::ptr_eq(l, table))
         {
             traffic.push(table.clone());
@@ -473,8 +483,10 @@ pub(crate) fn roll_up(minute: i64, samples: &[Arc<Sample>]) -> Option<Minute> {
         .collect();
     processes.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(a.id.cmp(&b.id)));
     processes.truncate(TOP);
-    let mut traffic = crate::net::totals(&traffic).unwrap_or_default();
-    traffic.truncate(TOP);
+    let (flows, other) = match crate::net::roll_up(&traffic, TOP_FLOWS) {
+        Some((flows, other)) => (Some(flows), other),
+        None => (None, Bytes::default()),
+    };
     Some(Minute {
         time: minute,
         seconds: samples.len() as u32,
@@ -486,6 +498,30 @@ pub(crate) fn roll_up(minute: i64, samples: &[Arc<Sample>]) -> Option<Minute> {
         received,
         sent,
         processes,
-        traffic,
+        flows,
+        other,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A seconds record and a minute rollup as a log written before #128 holds them: Traffic
+    /// per Process, not per Program.
+    const OLD_TRAFFIC: &str = r#"{"seconds":2,"processes":[{"id":{"pid":3,"start":4},"name":"rsync","received":5,"sent":6}]}"#;
+
+    #[test]
+    fn a_log_written_before_traffic_per_program_still_loads() {
+        let minute = format!(
+            r#"{{"time":60,"seconds":60,"cpu":0.1,"cpu_peak":0.2,"memory":0.3,"disk_read":1,"disk_write":2,"received":3,"sent":4,"processes":[],"traffic":{}}}"#,
+            serde_json::to_string(&serde_json::from_str::<serde_json::Value>(OLD_TRAFFIC).unwrap()["processes"]).unwrap()
+        );
+        let minute: Minute = serde_json::from_str(&minute).unwrap();
+        assert_eq!((minute.time, minute.received, minute.flows), (60, Some(3), None));
+
+        let table: Table<Arc<Traffic>> = serde_json::from_str(&format!(r#"{{"Value":{OLD_TRAFFIC}}}"#)).unwrap();
+        let Table::Value(traffic) = table else { panic!("not a table") };
+        assert_eq!((traffic.seconds, traffic.flows.len(), traffic.complete), (2, 0, false));
+    }
 }

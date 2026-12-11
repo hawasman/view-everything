@@ -16,7 +16,8 @@
 # Each sandbox has its own D-Bus session, KWin (--virtual), Xwayland display and XDG data
 # folders, so several can run at once and none shares the user's Index. A fresh data folder
 # means the app builds a new Index on start. VE_BIN overrides the binary
-# (default: target/release/view-everything, falling back to target/debug); VE_CLI overrides `ve`
+# (default: target/release/view-everything, falling back to target/debug); VE_BIN=rune runs the
+# Rune window, target/release/view-everything-rune (falling back to target/debug); VE_CLI overrides `ve`
 # for `ui` (default: target/release/ve, falling back to target/debug).
 #
 # Each sandbox runs in its own systemd scope (ve-ui-sandbox-NAME.scope) with a memory cap, so a
@@ -32,6 +33,16 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 BASE=${XDG_RUNTIME_DIR:-/tmp}/ve-ui-sandbox
 
+# VE_BIN=rune names the Rune window's binary (crates/ve-ui); any other value is a path.
+resolve_bin() {
+    local bin=${VE_BIN:-} name=view-everything
+    if [[ $bin == rune ]]; then name=view-everything-rune; bin=; fi
+    if [[ -z $bin ]]; then
+        bin=$ROOT/target/release/$name
+        [[ -x $bin ]] || bin=$ROOT/target/debug/$name
+    fi
+    echo "$bin"
+}
 die() { echo "ui-sandbox: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "missing $1"; }
 valid_name() { [[ ${1:-} =~ ^[A-Za-z0-9_-]+$ ]] || die "NAME may hold only letters, digits, - and _"; }
@@ -44,11 +55,7 @@ start() {
     [[ $geom =~ ^([0-9]+)x([0-9]+)$ ]] || die "size must look like 1600x1000"
     local w=${BASH_REMATCH[1]} h=${BASH_REMATCH[2]}
     for t in kwin_wayland dbus-run-session xdotool spectacle setsid systemd-run systemctl choom; do need "$t"; done
-    local bin=${VE_BIN:-}
-    if [[ -z $bin ]]; then
-        bin=$ROOT/target/release/view-everything
-        [[ -x $bin ]] || bin=$ROOT/target/debug/view-everything
-    fi
+    local bin; bin=$(resolve_bin)
     [[ -x $bin ]] || die "no binary at $bin; run cargo build -p ve-app or set VE_BIN"
 
     local d=$BASE/$name
@@ -169,11 +176,7 @@ EOF
 perf() {
     local name=${1:-default}; valid_name "$name"
     need mangohud
-    local d=$BASE/$name bin=${VE_BIN:-}
-    if [[ -z $bin ]]; then
-        bin=$ROOT/target/release/view-everything
-        [[ -x $bin ]] || bin=$ROOT/target/debug/view-everything
-    fi
+    local d=$BASE/$name bin; bin=$(resolve_bin)
     mkdir -p "$d.perf"
     cat >"$d.perf/wrap.sh" <<EOF
 #!/bin/sh
