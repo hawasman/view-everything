@@ -7819,6 +7819,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "spike-list"
+version = "0.3.0-rc.1"
+dependencies = [
+ "libc",
+ "rayon",
+ "rune",
+]
+
+[[package]]
 name = "spike-rune"
 version = "0.3.0-rc.1"
 dependencies = [
