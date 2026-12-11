@@ -276,6 +276,8 @@ fn set_view(s: &mut State, latest: Arc<View>, tx: &mut Tx) {
     // Rows are keyed by position: what a position showed in the old rows is not this one's.
     tx.invalidate_memos_by_prefix(format!("{FLAT_KEY}/m"));
     s.browse.view = Some(latest.clone());
+    // The Inspector's sizes are the Query's: read them again.
+    s.browse.facts_asked = None;
     let reveal = s.browse.reveal.as_ref().filter(|(_, q)| *q == latest.query).map(|&(id, _)| id);
     let (want, cursor) = match reveal {
         Some(id) => (vec![id], Some(id)),

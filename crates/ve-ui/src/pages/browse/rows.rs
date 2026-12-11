@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering as Atomic};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use ve_core::{EntryId, Index};
 use ve_engine::Shared;
@@ -77,7 +77,14 @@ fn modified(nanos: i64) -> String {
     if nanos == 0 { "—".to_owned() } else { time(nanos) }
 }
 
-/// One flat-list row's cells, and its path for the Inspector.
+/// A lock whose holder panicked still guards plain data: take it.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One flat-list row's cells, and its path for the Inspector (empty for an Entry that left the
+/// Index, which draws blank and is not read again).
+#[derive(Default)]
 struct FlatRow {
     cells: [String; 7],
     path: String,
@@ -94,7 +101,7 @@ pub struct FlatRows {
     /// The previous View's cells, shown until these are read.
     prior: HashMap<EntryId, Arc<FlatRow>>,
     /// Rows drawn blank, for the loader to read.
-    pending: Mutex<Vec<u32>>,
+    pending: Mutex<HashSet<u32>>,
     loading: AtomicBool,
     /// The loader filled rows since the last [`FlatRows::take_fresh`].
     fresh: AtomicBool,
@@ -103,9 +110,7 @@ pub struct FlatRows {
 impl FlatRows {
     /// The flat list of `view`, starting from the cells `prior` (the last View's list) read.
     pub fn new(shared: Arc<Shared>, view: Arc<View>, prior: Option<&FlatRows>) -> Arc<FlatRows> {
-        let prior = prior
-            .map(|p| p.cache.lock().unwrap_or_else(|e| e.into_inner()).clone())
-            .unwrap_or_default();
+        let prior = prior.map(|p| lock(&p.cache).clone()).unwrap_or_default();
         let entries = view.flat.iter().take(FLAT_MAX).copied().collect();
         Arc::new_cyclic(|me| FlatRows {
             shared,
@@ -138,7 +143,12 @@ impl FlatRows {
     /// Row `id`'s cells as read for this View.
     fn cached(&self, id: u32) -> Option<Arc<FlatRow>> {
         let entry = self.entry(id)?;
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(&entry).cloned()
+        lock(&self.cache).get(&entry).cloned()
+    }
+
+    /// Row `id`'s cells as read for this View, else for the last one.
+    fn known(&self, id: u32) -> Option<Arc<FlatRow>> {
+        self.cached(id).or_else(|| self.entry(id).and_then(|e| self.prior.get(&e).cloned()))
     }
 
     /// Row `id`'s cells: this View's, else the last View's (and it is read again).
@@ -147,12 +157,12 @@ impl FlatRows {
             return Some(row);
         }
         self.request(id);
-        self.entry(id).and_then(|e| self.prior.get(&e).cloned())
+        self.known(id)
     }
 
     /// Has the loader read row `id`.
     fn request(&self, id: u32) {
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).push(id);
+        lock(&self.pending).insert(id);
         if self.loading.swap(true, Atomic::AcqRel) {
             return;
         }
@@ -169,25 +179,24 @@ impl FlatRows {
     /// The loader: reads the pending rows until none is left.
     fn load(&self) {
         loop {
-            let mut ids = std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()));
+            let ids = std::mem::take(&mut *lock(&self.pending));
             if ids.is_empty() {
                 self.loading.store(false, Atomic::Release);
                 // A row asked for between the take and the store would wait for nothing.
-                if self.pending.lock().unwrap_or_else(|e| e.into_inner()).is_empty() || self.loading.swap(true, Atomic::AcqRel) {
+                if lock(&self.pending).is_empty() || self.loading.swap(true, Atomic::AcqRel) {
                     return;
                 }
                 continue;
             }
-            ids.sort_unstable();
-            ids.dedup();
             let read: Vec<(EntryId, Arc<FlatRow>)> = {
                 let index = self.shared.index.read();
+                // An Entry that left the Index is kept blank, so it is not asked for again.
                 ids.iter()
-                    .filter_map(|&id| Some((self.entry(id)?, Arc::new(self.read(&index, id)?))))
+                    .filter_map(|&id| Some((self.entry(id)?, Arc::new(self.read(&index, id).unwrap_or_default()))))
                     .collect()
             };
             {
-                let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                let mut cache = lock(&self.cache);
                 if cache.len() + read.len() > CACHED {
                     cache.clear();
                 }
@@ -224,11 +233,7 @@ impl Rows for FlatRows {
 
     fn cell(&self, id: u32, col: usize) -> Cow<'_, str> {
         // Once per row: the first cell asks for all of them.
-        let row = if col == 0 {
-            self.shown(id)
-        } else {
-            self.cached(id).or_else(|| self.entry(id).and_then(|e| self.prior.get(&e).cloned()))
-        };
+        let row = if col == 0 { self.shown(id) } else { self.known(id) };
         row.map_or(Cow::Borrowed(""), |row| Cow::Owned(row.cells[col].clone()))
     }
 
@@ -276,7 +281,7 @@ impl Rows for FlatRows {
     }
 
     fn inspect(&self, id: u32) -> Inspected {
-        if let Some(row) = self.cached(id).or_else(|| self.entry(id).and_then(|e| self.prior.get(&e).cloned())) {
+        if let Some(row) = self.known(id).filter(|r| !r.path.is_empty()) {
             return inspected(row.path.clone(), row.cells[0].clone());
         }
         // A row clicked before the loader read it (it reads the rows in view at once): its place.
