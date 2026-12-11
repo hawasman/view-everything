@@ -18,3 +18,7 @@ ve-core = { path = "../ve-core" }
 ve-engine = { path = "../ve-engine" }
 ve-scan = { path = "../ve-scan" }
 ve-ui-model = { path = "../ve-ui-model", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Reads the X server's time for the Launcher's X11 activation (`launcher/shortcut.rs`, spike #85).
+x11rb = "0.13"

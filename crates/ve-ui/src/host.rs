@@ -16,6 +16,7 @@ use ve_engine::{Config, Engine};
 use ve_ui_model::settings::Settings;
 
 use crate::commands;
+use crate::launcher::{self, Launcher};
 use crate::state::{Reading, State};
 
 /// How long a `ve ui` command waits for the window to run it.
@@ -148,15 +149,15 @@ fn on_window<T: Send + 'static>(
         .unwrap_or_else(|_| Err("the window did not answer in time".to_owned()))
 }
 
-/// Serves the engine socket: `show` opens the window, `ui` runs a command on it.
-pub fn serve(listener: Listener, engine: Arc<Engine>, app: AppHandle<State>) {
+/// Serves the engine socket: `show` opens the window, `launcher` opens the Launcher (or closes
+/// it when open), `ui` runs a command on the window.
+pub fn serve(listener: Listener, engine: Arc<Engine>, app: AppHandle<State>, launcher: AppHandle<Launcher>) {
     let engine_for_ui = engine.clone();
     let show: socket::Show = {
         let app = app.clone();
         Arc::new(move |surface| match surface {
             Surface::Window => app.open(),
-            // The Launcher arrives with #102; until then its request shows the window.
-            Surface::Launcher => app.open(),
+            Surface::Launcher => launcher::toggle(&launcher),
         })
     };
     let window: ui::Handler = Arc::new(move |command| -> Result<ui::Status, String> {

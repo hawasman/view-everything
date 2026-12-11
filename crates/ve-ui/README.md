@@ -11,6 +11,8 @@ Cutover (#105). It reuses `ve-engine` and `ve-ui-model`; it holds no logic that 
 cargo run -p ve-ui                                  # the window, with the real Index
 cargo run -p ve-ui -- --snap out.png --tree out.json --scene browse --theme dark --size 1440x900 --scale 1
 crates/ve-ui/snap-all.sh /tmp/snaps                 # every page, light and dark (CI runs this)
+cargo run -p ve-ui -- --window launcher --scene launcher --snap launcher.png --size 640x440 --scale 1
+cargo run -p ve-ui -- --launcher                    # opens the running app's Launcher (or starts the app and opens its own)
 ```
 
 A headless run (`--snap`, `--tree`, `--list-scenes`) starts no Engine, socket or tray: the scene
@@ -24,10 +26,16 @@ In the UI sandbox (see `AGENTS.md`), `VE_BIN=rune` runs this binary and `ui NAME
 
 ## How it is built
 
-- `main.rs`: arguments (`--hidden`; Rune takes the rest), the Engine, socket and tray for a real
-  run, then `App::run`.
-- `host.rs`: the single-instance engine socket (`ve ui`, a second launch's `show`), the Engine,
-  and the sampler that reads the Engine off the UI thread and hands the window a `Reading`.
+- `main.rs`: arguments (`--hidden`, `--launcher`; Rune takes the rest), the Engine, socket, tray
+  and the Launcher's window and global shortcut for a real run, then `App::run`.
+- `host.rs`: the single-instance engine socket (`ve ui`, a second launch's `show`, `launcher`),
+  the Engine, and the sampler that reads the Engine off the UI thread and hands the window a
+  `Reading`.
+- `launcher.rs`, `launcher/`: the Launcher (#102), a second, borderless window with its own
+  state: `launch.match` off the UI thread, each row's icon (`icons.rs`: a program's own from the
+  icon theme, else a glyph), and the global shortcut (`shortcut.rs`, from spike #85). Its
+  headless scenes are `launcher` and `launcher-empty` (`--window launcher`).
+- `tray.rs`: the tray icon; its menu opens the window or the Launcher, or quits.
 - `commands.rs`: the one command list (`ve_engine::ui`). The rail, the window's keys
   (`keys.rs`) and `ve ui` all change the window through `commands::run`; `ve ui status` reads
   `commands::status`. Nothing there changes data.
