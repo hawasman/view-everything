@@ -59,7 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-15]
+        os: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -81,4 +81,26 @@ jobs:
         if: always()
         with:
           name: snaps-${{ matrix.os }}
+          path: target/snaps
+
+  # macOS apart, after `build`: this repository gets one macOS runner at a time, and a macOS job
+  # queued beside another waited for it until GitHub cancelled it at 15 minutes, never started
+  # (#145). After `build`, the macOS build job has given the runner back.
+  snap-macos:
+    name: snap (macos-15)
+    needs: build
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked -p ve-ui
+      - name: Snapshots of every page
+        shell: bash
+        timeout-minutes: 20
+        run: crates/ve-ui/snap-all.sh target/snaps target/debug/view-everything-rune
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: snaps-macos-15
           path: target/snaps
