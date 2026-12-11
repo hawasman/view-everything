@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ve-core", "crates/ve-scan", "crates/ve-engine", "crates/ve-app", "crates/ve-cli", "crates/ve-fanotify"]
+members = ["crates/ve-core", "crates/ve-scan", "crates/ve-engine", "crates/ve-app", "crates/ve-cli", "crates/ve-fanotify", "crates/spike-rune"]
 
 [workspace.package]
 version = "0.3.0-rc.1"
@@ -16,3 +16,14 @@ codegen-units = 1
 inherits = "release"
 debug = 1
 strip = false
+
+# Rune's own forks, copied from the root Cargo.toml of the pinned Rune rev (Rune's
+# crates/rune/README.md, "Depending on Rune"): Cargo does not inherit a git dependency's
+# [patch.crates-io]. Every entry and every `rune` dependency share one URL and one rev; that rev
+# holds for the Rune Run (#135). Patches to Rune go to the fork HassanHamid201/rune.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "f178aaec3722c77d6d75fb6ad02a2e789c9ab7ff" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "f178aaec3722c77d6d75fb6ad02a2e789c9ab7ff" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "f178aaec3722c77d6d75fb6ad02a2e789c9ab7ff" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "f178aaec3722c77d6d75fb6ad02a2e789c9ab7ff" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "f178aaec3722c77d6d75fb6ad02a2e789c9ab7ff" }
