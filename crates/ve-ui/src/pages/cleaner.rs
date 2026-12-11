@@ -307,6 +307,22 @@ impl CleanerState {
     }
 }
 
+/// Before a confirmation: the steps it lists, the open rows and the Clean that follows all count
+/// from now, not from when the Cleanables were last read. A headless scene keeps its own instant.
+fn freshen(s: &mut State) {
+    if s.engine.is_none() {
+        return;
+    }
+    let st = &mut s.cleaner;
+    st.now = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
+    let Some(tab) = st.shown_tab else { return };
+    let rows = Arc::new(st.rows_of(tab));
+    if let Some(table) = st.table.as_mut() {
+        table.set_rows(rows.clone());
+    }
+    st.rows = Some(rows);
+}
+
 /// Opens or closes row `id`'s steps (the table's chevron, Right and Left), keeping the sort,
 /// selection and cursor.
 fn expand(s: &mut State, id: u32) {
@@ -474,7 +490,10 @@ fn plan_bar(s: &State, p: &Palette) -> El {
             if st.confirm.is_some() { Button::Secondary } else { Button::Primary },
             busy || n == 0,
             p,
-            |s: &mut State, _: &mut Tx| s.cleaner.confirm = Some(Confirm::Clean),
+            |s: &mut State, _: &mut Tx| {
+                freshen(s);
+                s.cleaner.confirm = Some(Confirm::Clean);
+            },
         ))
         .child(widgets::button(
             "cleaner/admin-clean",
@@ -482,7 +501,10 @@ fn plan_bar(s: &State, p: &Palette) -> El {
             Button::Secondary,
             busy || admin_why.is_some(),
             p,
-            |s: &mut State, _: &mut Tx| s.cleaner.confirm = Some(Confirm::Admin),
+            |s: &mut State, _: &mut Tx| {
+                freshen(s);
+                s.cleaner.confirm = Some(Confirm::Admin);
+            },
         ));
     let mut bar = card("cleaner/plan-card", p).child(buttons);
     let line = if let Some((done, total)) = st.look.clean {
