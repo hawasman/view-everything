@@ -1,23 +1,30 @@
 use super::*;
-use crate::{commands, hooks, shell};
-use rune::{Env, Runtime};
+use crate::{hooks, keys, shell};
+use rune::{App, AppSpec, Env, Runtime};
 
 const KEY: &str = "table/demo";
 
 fn runtime(rows: usize) -> Runtime<State> {
-    let mut s = State::default();
-    crate::scenes::SCENES.iter().find(|(n, _)| *n == "table").expect("table scene").1(&mut s);
-    s.table_demo = Some(demo::table(rows));
-    let mut rt = Runtime::new(
-        s,
-        shell::view,
-        theme::WINDOW,
-        Env {
-            system_dark: false,
-            scale: 1.0,
-        },
-    );
-    rt.poll = Some(hooks::poll);
+    // As `main` builds the window: the window's keys (Esc) first, the hooks' poll every frame.
+    let spec = AppSpec {
+        poll: Some(hooks::poll),
+        ..AppSpec::new("table", theme::WINDOW, State::default, shell::view)
+    };
+    let mut rt = App::new(spec)
+        .on_key_capture(keys::capture)
+        .init(move || {
+            let mut s = State::default();
+            crate::scenes::SCENES.iter().find(|(n, _)| *n == "table").expect("table scene").1(&mut s);
+            s.table_demo = Some(demo::table(rows));
+            s
+        })
+        .headless_runtime(
+            theme::WINDOW,
+            Env {
+                system_dark: false,
+                scale: 1.0,
+            },
+        );
     rt.frame(0.0);
     rt.frame(0.016);
     rt
@@ -106,11 +113,32 @@ fn a_click_fills_the_inspector_and_one_escape_clears_both() {
     assert_eq!(t.selection().count(), 1);
     let name = t.rows.cell(t.order.rows[2], 0).into_owned();
     assert_eq!(rt.state.selection.as_ref().map(|x| x.name.as_str()), Some(name.as_str()));
-    // Esc is the window's key (`keys::capture`): it clears the Inspector, and the table follows.
-    assert!(commands::escape(&mut rt.state));
-    rt.frame(0.016);
+    // Esc is the window's key (`keys::capture`): one clears the Inspector, and the table follows.
+    press(&mut rt, Key::Escape, Mods::default());
     assert_eq!(rt.state.selection, None);
     assert_eq!(table(&rt).selection().count(), 0);
+    assert_eq!(table(&rt).selection().shown_cursor(), None);
+    // The table kept focus (keys still move it) and draws no ring of its own (#112).
+    press(&mut rt, Key::Down, Mods::default());
+    assert_eq!(table(&rt).selection().cursor(), Some(3));
+}
+
+#[test]
+fn toggling_the_cursor_row_off_takes_it_out_of_the_inspector() {
+    let mut rt = runtime(100);
+    let ctrl = Mods {
+        cmd: true,
+        ctrl: true,
+        ..Mods::default()
+    };
+    rt.click(&row_key(1));
+    rt.frame(0.016);
+    press(&mut rt, Key::Down, ctrl);
+    press(&mut rt, Key::Text(" ".into()), ctrl);
+    assert!(rt.state.selection.is_some());
+    press(&mut rt, Key::Text(" ".into()), ctrl);
+    assert_eq!(table(&rt).selection().count(), 1);
+    assert_eq!(rt.state.selection, None);
 }
 
 #[test]

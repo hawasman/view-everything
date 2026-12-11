@@ -45,6 +45,11 @@ impl Selection {
         self.cursor
     }
 
+    /// The cursor, while any row is selected: a cleared table draws no outline and names no row.
+    pub fn shown_cursor(&self) -> Option<usize> {
+        self.cursor.filter(|_| self.count > 0)
+    }
+
     pub fn is_selected(&self, id: u32) -> bool {
         self.bits[id as usize / 64] & (1 << (id % 64)) != 0
     }

@@ -41,7 +41,8 @@ In the UI sandbox (see `AGENTS.md`), `VE_BIN=rune` runs this binary and `ui NAME
 
 ### The table (`table.rs`)
 
-Every list (Browse, Cleaner, Duplicates, Performance, Apps, Work, Network) is a `table::Table`:
+Every list (Browse, Cleaner, Duplicates, Performance, Apps, Work, Network) draws with `table::Table`
+(today only the `table` scene does, until those pages are built):
 a sticky header whose columns sort (an arrow on the sorted one), a size bar inside a size cell,
 the row count and the cursor's row, Back to top, hover, the cursor and selection. Only the rows in
 view are built; there is no pager.
@@ -60,12 +61,14 @@ view are built; there is no pager.
 - **Mouse and keys:** click selects alone, Ctrl+click toggles, Shift+click selects the range;
   Up, Down, Page Up, Page Down, Home, End move the cursor and select its row (Shift extends, Ctrl
   moves the cursor only, then Ctrl+Space toggles); Ctrl+A selects every row. The cursor's row is
-  in the Inspector; when the Inspector clears (Esc), the selection does too. The table takes
+  in the Inspector; when the Inspector clears (Esc, which the window takes first), the selection
+  does too, and Esc on the table clears rows that left the Inspector empty. A header clicked while
+  a sort runs sorts once that one is shown. The table takes
   focus on a click and draws no focus ring: the rows show the cursor and selection (#112).
 - **Reading the selection:** `selection()` (count, cursor), `selected_ids()`, `sort()`.
 - **What keeps frames under 8 ms** (#83, #138; 200,000 rows, `--scene table`): rows keyed by
   position with a fixed `virtual_rows_version` (a sort rekeys nothing), a `memo` per row on
-  (id, selected, cursor) and one per row's text on the id, `virtual_overscan(0.0, 0.0)`, at most
+  (id, selected, cursor, theme) and one per row's text on the id, `virtual_overscan(0.0, 0.0)`, at most
   32 text cells shaped a frame (rows past that are placeholders that `poll` fills on the next
   frames), sorts off the UI thread, and a scroll that never runs the view (the visible range is
   bookkeeping only). Selection is a bit per id, so it survives a sort.

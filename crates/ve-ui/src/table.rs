@@ -109,6 +109,8 @@ pub struct Table {
     /// A sort running off the UI thread, and where it hands its result.
     sorting: Option<Sort>,
     sorted: Arc<Mutex<Option<(Sort, Order)>>>,
+    /// A header clicked while a sort ran: sorted by once that one is shown.
+    queued: Option<usize>,
     /// The rows in view, as Rune last reported them.
     visible: Range<usize>,
     /// The id this table last put in the Inspector; when the Inspector shows something else
@@ -132,6 +134,7 @@ impl Table {
             sort: None,
             sorting: None,
             sorted: Arc::default(),
+            queued: None,
             visible: 0..0,
             shown: None,
             budget: Cell::new(cells_per_frame()),
@@ -180,6 +183,7 @@ impl Table {
     /// own; the rows keep scrolling meanwhile and [`poll`] shows the result.
     pub fn start_sort(&mut self, col: usize) {
         if self.sorting.is_some() {
+            self.queued = Some(col);
             return;
         }
         let by = Sort {
@@ -202,10 +206,13 @@ impl Table {
     fn apply_sort(&mut self, by: Sort, order: Order) {
         self.sel.reorder(&order, &self.order);
         let old = std::mem::replace(&mut self.order, Arc::new(order));
-        // Freeing a large order is not the frame's work.
-        thread::spawn(move || drop(old));
+        // Freeing a large order is not the frame's work (unless no thread can be had).
+        let _ = thread::Builder::new().name("ve-table-free".into()).spawn(move || drop(old));
         self.sort = Some(by);
         self.sorting = None;
+        if let Some(col) = self.queued.take() {
+            self.start_sort(col);
+        }
     }
 
     /// Clears the selection, as Esc does.
@@ -256,10 +263,27 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     changed
 }
 
+/// Runs `f` on the table `get_mut` reaches, then puts its cursor row in the Inspector.
+fn change<R>(s: &mut State, get_mut: GetMut, f: impl FnOnce(&mut Table) -> R) -> Option<R> {
+    let mut inspected = s.selection.take();
+    let out = get_mut(s).map(|t| {
+        let out = f(t);
+        t.inspect(&mut inspected);
+        out
+    });
+    s.selection = inspected;
+    out
+}
+
 impl Table {
-    /// Puts the cursor row in the Inspector.
+    /// Puts the cursor row in the Inspector while it is selected; clears what this table put
+    /// there otherwise.
     fn inspect(&mut self, inspector: &mut Option<Inspected>) {
-        let one = self.sel.cursor().filter(|_| self.sel.count() > 0).map(|pos| self.order.rows[pos]);
+        let one = self
+            .sel
+            .shown_cursor()
+            .map(|pos| self.order.rows[pos])
+            .filter(|&id| self.sel.is_selected(id));
         match one {
             Some(id) => {
                 let x = self.rows.inspect(id);
@@ -300,6 +324,8 @@ impl Table {
             Key::PageUp => at.map_or(0, |p| p.saturating_sub(page)),
             Key::Home => 0,
             Key::End => last,
+            // The window takes Esc first while the Inspector shows a row (`keys::capture`); this
+            // clears rows picked with Ctrl that left the Inspector empty.
             Key::Escape if self.sel.count() > 0 => {
                 self.sel.clear();
                 return KeyResult::Changed;
@@ -334,6 +360,12 @@ enum KeyResult {
     Ignored,
     Changed,
     Moved(usize),
+}
+
+impl KeyResult {
+    fn with(self, row: Option<String>) -> (KeyResult, Option<String>) {
+        (self, row)
+    }
 }
 
 /// The table, filling the height it is given: the header and count line, then the rows.
@@ -387,26 +419,15 @@ pub fn view(s: &State, get: Get, get_mut: GetMut, p: &Palette) -> El {
         .focusable(true)
         .no_focus_ring()
         .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
-            let mut inspected = s.selection.take();
-            let Some(t) = get_mut(s) else {
-                s.selection = inspected;
-                return false;
-            };
-            let result = t.key(ev);
-            let row = match result {
-                KeyResult::Ignored => None,
-                KeyResult::Changed => Some(None),
-                KeyResult::Moved(pos) => Some(Some(t.row_key(pos))),
-            };
-            if row.is_some() {
-                t.inspect(&mut inspected);
-            }
-            s.selection = inspected;
-            match row {
-                None => false,
-                Some(into_view) => {
-                    if let Some(k) = into_view {
-                        tx.scroll_into_view(k);
+            let result = change(s, get_mut, |t| match t.key(ev) {
+                KeyResult::Moved(pos) => KeyResult::Moved(pos).with(Some(t.row_key(pos))),
+                other => other.with(None),
+            });
+            match result {
+                Some((KeyResult::Ignored, _)) | None => false,
+                Some((_, into_view)) => {
+                    if let Some(row) = into_view {
+                        tx.scroll_into_view(row);
                     }
                     true
                 }
@@ -433,7 +454,7 @@ pub fn view(s: &State, get: Get, get_mut: GetMut, p: &Palette) -> El {
 fn summary(t: &Table, p: &Palette) -> El {
     let len = t.len();
     let mut words = format!("{} rows", count(len));
-    if let Some(pos) = t.sel.cursor().filter(|_| t.sel.count() > 0) {
+    if let Some(pos) = t.sel.shown_cursor() {
         words.push_str(&format!(" · row {}", count(pos + 1)));
     }
     if t.sel.count() > 1 {
@@ -525,8 +546,7 @@ fn sized(cell: El, c: &Column) -> El {
 fn build_row(t: &Table, pos: usize, get_mut: GetMut, p: &Palette) -> El {
     let id = t.order.rows[pos];
     let selected = t.sel.is_selected(id);
-    // The cursor shows only while rows are selected, so a cleared table draws no outline.
-    let cursor = t.sel.count() > 0 && t.sel.cursor() == Some(pos);
+    let cursor = t.sel.shown_cursor() == Some(pos);
     let key = t.key;
     // A row rebuilds only when what it shows changes; its text has a memo of its own on the id,
     // so a selection or cursor change keeps it shaped.
@@ -541,12 +561,8 @@ fn build_row(t: &Table, pos: usize, get_mut: GetMut, p: &Palette) -> El {
             .border_sides([0.0, 0.0, 1.0, 0.0], p.rule)
             .child(memo(format!("{}t", t.memo_key(pos)), (id, p.dark), || row_cells(t, pos, id, p)))
             .on_press(move |s: &mut State, tx: &mut Tx| {
-                let mut inspected = s.selection.take();
-                if let Some(t) = get_mut(s) {
-                    t.click(id, tx.mods());
-                    t.inspect(&mut inspected);
-                }
-                s.selection = inspected;
+                let mods = tx.mods();
+                change(s, get_mut, |t| t.click(id, mods));
                 // Keys go to the table; it draws no ring (#112).
                 tx.focus(key, false);
             })
