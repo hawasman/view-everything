@@ -9,6 +9,7 @@ use std::ffi::OsString;
 use std::fs::{self, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 use std::time::UNIX_EPOCH;
 use ve_core::{EntryId, EntryMeta, Index, VolumeId};
@@ -39,15 +40,36 @@ pub(crate) fn sync(index: &SharedIndex, volume: VolumeId, progress: &Progress) -
         index,
         progress,
         device: device(&metadata),
+        pausable: true,
     };
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get() * 2).min(32);
+    // The walkers run at the priority of the thread that asked for the walk.
+    let background = crate::priority::current_thread_lowered();
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .thread_name(|i| format!("ve-scan-{i}"))
+        .start_handler(move |_| crate::priority::inherit(background))
         .build()
         .map_err(io::Error::other)?;
     pool.scope(|scope| walk.visit(scope, root, mount));
     Ok(())
+}
+
+/// The pool folder walks run on. Not rayon's global pool: a View holds the Index's read lock
+/// while its own parallel work runs there, so walkers blocked on the write lock in that pool
+/// would starve the View of threads and neither would ever finish.
+fn folder_walkers() -> io::Result<&'static rayon::ThreadPool> {
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    if let Some(pool) = POOL.get() {
+        return Ok(pool);
+    }
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(std::thread::available_parallelism().map_or(4, |n| n.get()))
+        .thread_name(|i| format!("ve-scan-folder-{i}"))
+        .build()
+        .map_err(io::Error::other)?;
+    // Two first walks at once build two pools; the one not kept is dropped.
+    Ok(POOL.get_or_init(|| pool))
 }
 
 /// Re-walks only the folder `dir` (at `path`) and below, applying every difference to the Index.
@@ -59,13 +81,15 @@ pub(crate) fn sync_folder(index: &SharedIndex, dir: EntryId, path: &Path, progre
             format!("{} is not a folder", path.display()),
         ));
     }
+    let pool = folder_walkers()?;
     index.write().update(dir, entry_meta(&metadata, || path.to_path_buf()));
     let walk = Walk {
         index,
         progress,
         device: device(&metadata),
+        pausable: false,
     };
-    rayon::scope(|scope| walk.visit(scope, dir, path.to_path_buf()));
+    pool.scope(|scope| walk.visit(scope, dir, path.to_path_buf()));
     Ok(())
 }
 
@@ -79,6 +103,7 @@ pub(crate) fn sync_dir(index: &SharedIndex, dir: EntryId, path: &Path, progress:
         index,
         progress,
         device: device(&metadata),
+        pausable: false,
     };
     let Some(listing) = walk.list(path) else {
         return Ok(());
@@ -86,7 +111,7 @@ pub(crate) fn sync_dir(index: &SharedIndex, dir: EntryId, path: &Path, progress:
     let subfolders = apply(&mut index.write(), dir, listing);
     for (id, os_name) in subfolders {
         if !index.read().has_children(id) {
-            rayon::scope(|scope| walk.visit(scope, id, path.join(os_name)));
+            folder_walkers()?.scope(|scope| walk.visit(scope, id, path.join(os_name)));
         }
     }
     Ok(())
@@ -97,6 +122,9 @@ struct Walk<'a> {
     progress: &'a Progress,
     /// Entries on another device belong to another Volume and are skipped.
     device: u64,
+    /// A whole-Volume walk, which waits while its Task is Paused. A folder's walk (Live
+    /// updates, Sync this folder, after a Clean) shares the Progress but never pauses.
+    pausable: bool,
 }
 
 struct Listed {
@@ -109,6 +137,9 @@ struct Listed {
 
 impl<'a> Walk<'a> {
     fn visit<'s>(&'s self, scope: &rayon::Scope<'s>, dir: EntryId, path: PathBuf) {
+        if self.pausable {
+            self.progress.wait_while_paused();
+        }
         if self.progress.cancelled() {
             return;
         }
@@ -160,7 +191,7 @@ impl<'a> Walk<'a> {
 
 /// Makes the Index children of `dir` equal to `listing`. Returns the folders to visit next.
 fn apply(index: &mut Index, dir: EntryId, listing: Vec<Listed>) -> Vec<(EntryId, OsString)> {
-    let mut existing: HashMap<String, EntryId> = index.children(dir).map(|c| (index.name(c).to_owned(), c)).collect();
+    let mut existing: HashMap<String, EntryId> = index.children(dir).map(|c| (index.name(c).into_owned(), c)).collect();
     let mut subfolders = Vec::new();
     let mut replaced = Vec::new();
     let mut added = Vec::new();

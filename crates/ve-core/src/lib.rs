@@ -14,14 +14,13 @@ pub mod owner;
 pub mod owners;
 pub mod paths;
 pub mod query;
+mod remote;
 pub mod snapshot;
 
 pub use bits::BitSet;
 pub use category::{Category, CategoryMap};
 pub use filter::{Filter, Totals};
-pub use index::{
-    AzureRemote, Capacity, Children, EntryId, EntryMeta, FtpRemote, FtpTls, Index, MANUAL_REFRESH, Remote, S3Remote, SshRemote, SyncState,
-    Volume, VolumeId, WebdavRemote,
-};
+pub use index::{Capacity, Children, EntryId, EntryMeta, Index, MANUAL_REFRESH, NameReader, SyncState, Volume, VolumeId};
 pub use owner::{Owner, OwnerId, OwnerKind};
 pub use query::{Candidate, Query, QueryContext, QueryError};
+pub use remote::{AzureRemote, FtpRemote, FtpTls, Remote, S3Remote, SshRemote, WebdavRemote};

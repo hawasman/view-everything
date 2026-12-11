@@ -4,7 +4,7 @@
 //! Connections are explicit FTPS (`AUTH TLS`) unless the Remote allows plain FTP. The password is
 //! in the OS keyring, through the same helper as S3's secrets.
 
-use crate::remote::Applier;
+use crate::remote::{Applier, Protocol};
 use crate::s3::{forget_secret, read_secret};
 use crate::{Progress, SharedIndex};
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Utc};
@@ -435,6 +435,20 @@ fn walk(
 /// Brings an FTP Remote's Entries up to date with what its server lists now.
 pub fn sync(index: &SharedIndex, volume: VolumeId, progress: &Progress) -> io::Result<()> {
     sync_with(index, volume, progress, &|remote| password(remote), web_roots_config())
+}
+
+impl Protocol for FtpRemote {
+    fn sync(&self, index: &SharedIndex, volume: VolumeId, progress: &Progress) -> io::Result<()> {
+        sync(index, volume, progress)
+    }
+
+    fn check(&self, secret: Option<&str>) -> io::Result<()> {
+        check_remote(self, secret)
+    }
+
+    fn forget_secret(&self) {
+        forget_password(self);
+    }
 }
 
 /// The password kept in the keyring. A public server has none to keep.

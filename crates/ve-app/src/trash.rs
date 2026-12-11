@@ -1,4 +1,5 @@
-//! Trash and Empty Trash. The app never deletes permanently except through Empty Trash.
+//! Trash and Empty Trash. Moving to the Trash is the engine's Task ([`Shared::move_to_trash`]);
+//! this is the window's side of it, and Empty Trash, one of the two permanent changes (with Clean).
 
 use crate::format;
 use gpui_kit::component::button::ButtonVariant;
@@ -11,13 +12,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use ve_core::{EntryId, Index};
 use ve_engine::tasks::{Outcome, TaskKind};
-use ve_engine::{Repaint, Shared};
+use ve_engine::{Repaint, Shared, volume_blocker};
 use ve_scan::VolumeInfo;
-
-/// Moves `paths` to the operating system's trash.
-pub fn move_to_trash(paths: &[PathBuf]) -> Result<(), String> {
-    trash::delete_all(paths).map_err(|e| e.to_string())
-}
 
 /// Bytes and items the trash currently holds, or `None` where the platform can't tell.
 pub fn trash_size() -> Option<(u64, u64)> {
@@ -272,15 +268,20 @@ pub struct Trash {
     size: Arc<Mutex<Option<(u64, u64)>>>,
     /// Bumped per measurement so a slow, older one can't overwrite a newer result.
     measures: Arc<AtomicU64>,
+    /// The engine's [`Shared::trash_moves`] as last seen: a Trash any client finished since
+    /// (this window's, or an applied Proposal) changed what the Trash holds.
+    moves_seen: Arc<AtomicU64>,
 }
 
 impl Trash {
     pub fn new(shared: Arc<Shared>, repaint: Repaint) -> Self {
+        let moves_seen = Arc::new(AtomicU64::new(shared.trash_moves.load(Ordering::SeqCst)));
         let trash = Self {
             shared,
             repaint,
             size: Arc::new(Mutex::new(None)),
             measures: Arc::new(AtomicU64::new(0)),
+            moves_seen,
         };
         trash.measure();
         trash
@@ -288,12 +289,22 @@ impl Trash {
 
     /// Bytes the Trash holds, as of the last measurement.
     pub fn size(&self) -> Option<u64> {
+        self.follow_moves();
         self.size.lock().map(|(bytes, _)| bytes)
     }
 
     /// Items the Trash holds, as of the last measurement.
     pub fn items(&self) -> Option<u64> {
+        self.follow_moves();
         self.size.lock().map(|(_, items)| items)
+    }
+
+    /// Measures again once a Trash finished since the last measurement.
+    fn follow_moves(&self) {
+        let moves = self.shared.trash_moves.load(Ordering::SeqCst);
+        if self.moves_seen.swap(moves, Ordering::SeqCst) != moves {
+            self.measure();
+        }
     }
 
     fn measure(&self) {
@@ -350,6 +361,11 @@ impl Trash {
             return;
         }
         let this = self.clone();
+        crate::ui::dialog_opened(if items.len() == 1 {
+            "Move to Trash?"
+        } else {
+            "Move these items to Trash?"
+        });
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let this = this.clone();
             let paths = items.clone();
@@ -368,9 +384,11 @@ impl Trash {
                     "Move these items to Trash?"
                 })
                 .description(format!(
-                    "{} item(s), {} on disk. They can be restored from the Trash, and keep using space until the Trash is emptied.",
-                    items.len(),
-                    format::size(total)
+                    "{}, {} on disk. {} can be restored from the Trash, and keep{} using space until the Trash is emptied.",
+                    format::counted(items.len() as u64, "item"),
+                    format::size(total),
+                    if items.len() == 1 { "It" } else { "They" },
+                    if items.len() == 1 { "s" } else { "" }
                 ))
                 .child(list)
                 .ok_text("Move to Trash")
@@ -388,6 +406,7 @@ impl Trash {
         }
         let this = self.clone();
         let amount = self.size().map_or_else(|| "everything".to_owned(), format::size);
+        crate::ui::dialog_opened("Empty the Trash?");
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let this = this.clone();
             dialog
@@ -408,6 +427,7 @@ impl Trash {
         let paths: Vec<PathBuf> = failures.iter().flat_map(|f| f.admin_paths.iter().flatten().cloned()).collect();
         let command = admin_command(&paths).join(" ");
         let this = self.clone();
+        crate::ui::dialog_opened("Administrator rights needed");
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let this = this.clone();
             let paths = paths.clone();
@@ -452,54 +472,11 @@ impl Trash {
             return;
         }
         let this = self.clone();
-        let total = items.len() as u64;
-        let task = self
-            .shared
-            .tasks
-            .begin(TaskKind::Trash, format!("Move {total} item(s) to the Trash"), false);
-        task.set_progress(0, Some(total));
-        (self.repaint)();
         window
             .spawn(cx, async move |cx| {
-                let outcome = cx
-                    .background_executor()
-                    .spawn(async move {
-                        // Check the disk first: anything already gone just leaves the Index.
-                        let (present, missing): (Vec<_>, Vec<_>) = items.into_iter().partition(|p| std::fs::symlink_metadata(p).is_ok());
-                        // One by one, so progress is real and a failure leaves the rest moved.
-                        let mut errors: Vec<String> = Vec::new();
-                        task.set_progress(missing.len() as u64, Some(total));
-                        for (k, path) in present.iter().enumerate() {
-                            if let Err(e) = move_to_trash(std::slice::from_ref(path)) {
-                                errors.push(e);
-                            }
-                            task.set_progress((missing.len() + k + 1) as u64, Some(total));
-                        }
-                        let result = match errors.as_slice() {
-                            [] => Ok(()),
-                            [only] => Err(only.clone()),
-                            [first, ..] => Err(format!("{} items could not be moved; the first: {first}", errors.len())),
-                        };
-                        task.finish(match &result {
-                            Ok(()) => Outcome::Done(format!("Moved {} item(s)", crate::format::count(present.len() as u64))),
-                            Err(e) => Outcome::Failed(e.clone()),
-                        });
-                        (present, missing, result)
-                    })
-                    .await;
-                let (present, missing, result) = outcome;
-                // A failed batch may still have moved some items: whatever left the disk is gone.
-                let moved: Vec<PathBuf> = present.into_iter().filter(|p| std::fs::symlink_metadata(p).is_err()).collect();
-                {
-                    let mut index = this.shared.index.write();
-                    for path in moved.iter().chain(&missing) {
-                        if let Some(id) = index.find_path(path) {
-                            index.remove(id);
-                        }
-                    }
-                }
-                this.measure();
-                let text = trashed_message(&moved, missing.len(), result.err());
+                let shared = this.shared.clone();
+                let trashed = cx.background_executor().spawn(async move { shared.move_to_trash(items) }).await;
+                let text = trashed_message(&trashed.moved, trashed.missing.len(), trashed.error());
                 cx.update(|window, cx| {
                     window.push_notification(Notification::info(text), cx);
                 })
@@ -523,15 +500,19 @@ impl Trash {
                         let result = empty_trash(&|k, n| task.set_progress(k, Some(n)));
                         task.finish(match &result {
                             Ok(o) if o.failed.is_empty() => {
-                                Outcome::Done(format!("Emptied the Trash ({} item(s))", crate::format::count(o.purged as u64)))
+                                Outcome::Done(format!("Emptied the Trash ({})", crate::format::counted(o.purged as u64, "item")))
                             }
                             Ok(o) => {
                                 let admin = o.failed.iter().filter(|f| f.admin_paths.is_some()).count();
                                 let other = o.failed.len() - admin;
                                 if other == 0 {
-                                    Outcome::Done(format!("{admin} item(s) need an administrator"))
+                                    Outcome::Done(format!(
+                                        "{} {} an administrator",
+                                        crate::format::counted(admin as u64, "item"),
+                                        if admin == 1 { "needs" } else { "need" }
+                                    ))
                                 } else {
-                                    Outcome::Failed(format!("{other} item(s) could not be removed"))
+                                    Outcome::Failed(format!("{} could not be removed", crate::format::counted(other as u64, "item")))
                                 }
                             }
                             Err(e) => Outcome::Failed(e.clone()),
@@ -546,12 +527,12 @@ impl Trash {
                         let (needs_admin, other): (Vec<_>, Vec<_>) = outcome.failed.into_iter().partition(|f| f.admin_paths.is_some());
                         let mut text = match outcome.purged {
                             0 => String::new(),
-                            n => format!("Emptied the Trash: {n} item(s) gone."),
+                            n => format!("Emptied the Trash: {} gone.", format::counted(n as u64, "item")),
                         };
                         if let Some(first) = other.first() {
                             text.push_str(&format!(
-                                " {} item(s) could not be removed: {} ({})",
-                                other.len(),
+                                " {} could not be removed: {} ({})",
+                                format::counted(other.len() as u64, "item"),
                                 first.original.display(),
                                 first.error
                             ));
@@ -595,7 +576,10 @@ fn trashed_message(moved: &[PathBuf], missing: usize, error: Option<String>) -> 
         n => format!("Moved {n} items to the Trash."),
     };
     if missing > 0 {
-        text.push_str(&format!(" {missing} item(s) were already gone and left the Index."));
+        text.push_str(&match missing {
+            1 => " 1 item was already gone and left the Index.".to_owned(),
+            n => format!(" {} were already gone and left the Index.", format::counted(n as u64, "item")),
+        });
     }
     if let Some(error) = error {
         text.push_str(&format!(" Nothing was moved: {error}"));
@@ -619,20 +603,6 @@ fn top_level(index: &Index, ids: &[EntryId]) -> Vec<EntryId> {
             true
         })
         .collect()
-}
-
-/// Why nothing on `volume` can be changed right now, if so: a Remote, an Offline Volume or a
-/// read-only mount.
-pub fn volume_blocker(volume: &ve_core::Volume, volumes: &[VolumeInfo]) -> Option<String> {
-    if volume.is_remote() {
-        return Some("Remote Locations are read-only".into());
-    }
-    if !volume.online {
-        return Some("Offline Volume: it is not mounted, so nothing on it can be changed.".into());
-    }
-    let info = volumes.iter().find(|v| v.mount == volume.mount)?;
-    info.read_only
-        .then(|| format!("{} is mounted read-only, so nothing on it can be changed.", info.mount.display()))
 }
 
 /// Why `id` can't go to the Trash, if it can't.

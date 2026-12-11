@@ -6,7 +6,7 @@
 //! SFTP v3 has no allocation size, so On-disk Size equals Logical Size, and no device number, so
 //! there is no `-xdev`: the walk stays inside the root's subtree and skips symlinks instead.
 
-use crate::remote::Record;
+use crate::ssh::Record;
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 

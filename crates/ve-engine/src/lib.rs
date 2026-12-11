@@ -4,15 +4,20 @@
 
 pub mod agents;
 pub mod apps;
+mod busy;
+pub mod cleaner;
 pub mod format;
 pub mod launch;
 mod live;
 pub mod net;
 pub mod perf;
 pub mod permissions;
+pub mod proposals;
 pub mod socket;
 pub mod tasks;
 pub mod timeline;
+pub mod trash;
+pub mod ui;
 pub mod view;
 
 use chrono::{Local, Utc};
@@ -25,7 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use tasks::{Outcome, TaskKind, Tasks};
+use tasks::{Outcome, StartedBy, TaskHandle, TaskKind, Tasks};
 use ve_core::owners::{self, LocalDisk, Platform};
 use ve_core::snapshot::{self, Snapshot};
 use ve_core::{BitSet, CategoryMap, EntryId, Filter, Index, Query, QueryContext, Remote, SyncState, Volume, VolumeId};
@@ -53,6 +58,20 @@ pub type Intervals = HashMap<PathBuf, Duration>;
 
 /// Tells whichever client is showing the Engine that it should draw again.
 pub type Repaint = Arc<dyn Fn() + Send + Sync>;
+
+/// Why nothing on `volume` can be changed right now, if so: a Remote, an Offline Volume or a
+/// read-only mount.
+pub fn volume_blocker(volume: &ve_core::Volume, volumes: &[VolumeInfo]) -> Option<String> {
+    if volume.is_remote() {
+        return Some("Remote Locations are read-only".into());
+    }
+    if !volume.online {
+        return Some("Offline Volume: it is not mounted, so nothing on it can be changed.".into());
+    }
+    let info = volumes.iter().find(|v| v.mount == volume.mount)?;
+    info.read_only
+        .then(|| format!("{} is mounted read-only, so nothing on it can be changed.", info.mount.display()))
+}
 
 /// What an Engine starts with.
 pub struct Config {
@@ -89,6 +108,8 @@ pub struct Shared {
     pub duplicates: Mutex<DuplicateState>,
     /// Entries the Cleaner last found as Cleanables, for `is:cleanable`.
     pub cleanables: Mutex<CleanableSet>,
+    /// The Cleaner's rules, look and latest Cleanables.
+    pub cleaner: cleaner::Cleaner,
     pub hash_progress: HashProgress,
     /// The Duplicate Exclusions Query text, as set in Settings.
     pub duplicate_exclusions: Mutex<String>,
@@ -120,6 +141,13 @@ pub struct Shared {
     pub permissions: permissions::Store,
     /// Agents' pending approval requests, read through [`Engine::agents`].
     pub agents: agents::Store,
+    /// Agents' Proposals, read and answered through [`Engine::proposals`].
+    pub proposals: proposals::Store,
+    /// How the Trash moves an item; `None` for the operating system's trash.
+    trash_mover: Mutex<Option<trash::Mover>>,
+    /// Counts the Trash Tasks that finished, whichever client started them, so a client that
+    /// shows how much the Trash holds knows to measure it again.
+    pub trash_moves: AtomicU64,
     /// Called from the background threads whenever something a client shows has changed.
     pub repaint: Repaint,
 }
@@ -213,6 +241,16 @@ impl Engine {
     /// Starts loading the saved Index, then Catch-up or a first scan of the Volumes to index.
     /// `repaint` is called from the engine's threads whenever something a client shows changed.
     pub fn start(config: Config, repaint: Repaint) -> Engine {
+        Self::launch(config, repaint, |repaint| perf::Perf::start(perf::platform_backend(), repaint))
+    }
+
+    /// [`Engine::start`] with Performance samples read from `backend`, taken only by
+    /// `perf.tick`: for driving the engine with fixture samples.
+    pub fn start_with_perf(config: Config, repaint: Repaint, backend: Box<dyn perf::Backend>) -> Engine {
+        Self::launch(config, repaint, |repaint| perf::Perf::manual(backend, repaint))
+    }
+
+    fn launch(config: Config, repaint: Repaint, perf: impl FnOnce(Repaint) -> perf::Perf) -> Engine {
         let Config {
             index_path,
             mounted,
@@ -227,6 +265,7 @@ impl Engine {
             let repaint = repaint.clone();
             tasks.set_repaint(move || repaint());
         }
+        let proposals = proposals::Store::load(index_path.as_deref());
         let shared = Arc::new(Shared {
             index_path,
             index: SharedIndex::new(Index::new()),
@@ -241,6 +280,7 @@ impl Engine {
             busy: AtomicBool::new(true),
             duplicates: Mutex::new(DuplicateState::default()),
             cleanables: Mutex::new(CleanableSet::default()),
+            cleaner: cleaner::Cleaner::default(),
             hash_progress: HashProgress::default(),
             duplicate_exclusions: Mutex::new(String::new()),
             remote_names: Mutex::new(HashMap::new()),
@@ -257,6 +297,9 @@ impl Engine {
             tasks,
             permissions: permissions::Store::default(),
             agents: agents::Store::default(),
+            proposals,
+            trash_mover: Mutex::new(None),
+            trash_moves: AtomicU64::new(0),
             repaint,
         });
         let (commands, command_rx) = mpsc::channel();
@@ -280,7 +323,9 @@ impl Engine {
         }
         let _ = commands.send(Command::SetLiveHelper(live_helper));
         let _ = queries.send(String::new());
-        let perf = perf::Perf::start(perf::platform_backend(), shared.repaint.clone());
+        let perf = perf(shared.repaint.clone());
+        // App-started Tasks pause while the samples say the machine is busy.
+        busy::start(&perf.store(), shared.tasks.clone());
         Engine {
             net: net::Net::new(&perf),
             perf,
@@ -317,10 +362,15 @@ impl Engine {
     /// Brings one Location (by identity) up to date now, whatever its refresh interval, and
     /// leaves the others alone.
     pub fn sync_location(&self, identity: String) {
+        // A Sync the app started and that is Paused would hold this one up: it runs anyway.
+        self.shared.tasks.run_anyway_kinds(&[TaskKind::Sync, TaskKind::CatchUp]);
         let _ = self.commands.send(Command::SyncLocation(identity));
     }
 
     pub fn forget(&self, identity: String) {
+        // The indexer takes it once the running Sync ends: a Paused one the app started would
+        // hold it until the machine is quiet, so it runs anyway.
+        self.shared.tasks.run_anyway_kinds(&[TaskKind::Sync, TaskKind::CatchUp]);
         let _ = self.commands.send(Command::Forget(identity));
     }
 
@@ -346,8 +396,19 @@ impl Engine {
     /// Sync now: every online Volume (not the Remotes) is read again in full, even one Live
     /// updates cover; an NTFS Volume's whole Master File Table is read.
     pub fn sync_now(&self) {
-        // A Sync cannot be started twice: one running or already queued covers this request.
-        if self.shared.is_syncing() || self.shared.sync_queued.swap(true, Ordering::Relaxed) {
+        // A Sync the app started gives way: it is cancelled, and this one follows at full speed.
+        let tasks = &self.shared.tasks;
+        let app_syncs: Vec<u64> = tasks
+            .running()
+            .into_iter()
+            .filter(|t| matches!(t.kind, TaskKind::Sync | TaskKind::CatchUp) && t.started_by == StartedBy::App)
+            .map(|t| t.id)
+            .collect();
+        for &id in &app_syncs {
+            tasks.cancel(id);
+        }
+        // One the user started, running or already queued, covers this request.
+        if (app_syncs.is_empty() && self.shared.is_syncing()) || self.shared.sync_queued.swap(true, Ordering::Relaxed) {
             return;
         }
         let _ = self.commands.send(Command::SyncNow);
@@ -624,8 +685,10 @@ fn run_indexer(
                     if !pending.contains(&id) {
                         pending.push(id);
                     }
-                    cancelled_at.remove(&id);
                 }
+                // Sync now may have cancelled the app's own Sync to take its place: the Remotes
+                // that one left unread are due again, not held back to their next interval.
+                cancelled_at.clear();
                 forced.extend(all.iter().copied());
                 let count = shared.live_lost.load(Ordering::Relaxed);
                 if all.is_empty() {
@@ -849,7 +912,7 @@ fn spawn_folder_sync(shared: &Arc<Shared>, folder: EntryId) {
         } else if index.parent(folder).is_none() || index.name(folder).is_empty() {
             path.display().to_string()
         } else {
-            index.name(folder).to_owned()
+            index.name(folder).into_owned()
         };
         (format!("Sync {name}"), path, remote)
     };
@@ -945,7 +1008,8 @@ fn sync_volumes(
     let done = AtomicBool::new(false);
     let failed: Mutex<Vec<String>> = Mutex::new(Vec::new());
     shared.progress.cancel.store(false, Ordering::Relaxed);
-    // A quiet journal poll is not a Task: it neither shows as busy nor takes long.
+    // A quiet journal poll is not a Task: it neither shows as busy nor takes long. A Sync of a
+    // Location the user asked for runs at full speed; Catch-up and periodic Syncs in the background.
     let task = (!quiet).then(|| {
         let kind = if catching_up { TaskKind::CatchUp } else { TaskKind::Sync };
         let label = match mounts.as_slice() {
@@ -955,11 +1019,21 @@ fn sync_volumes(
             }
             all => format!("{} {} Locations", kind.name(), all.len()),
         };
-        shared.tasks.begin(kind, label, true)
+        let started_by = if volumes.iter().any(|id| forced.contains(id)) {
+            StartedBy::User
+        } else {
+            StartedBy::App
+        };
+        shared.tasks.begin_as(kind, label, true, started_by)
     });
+    // Paused from the start when begun while the machine is busy.
+    shared
+        .progress
+        .paused
+        .store(task.as_ref().is_some_and(TaskHandle::is_paused), Ordering::Relaxed);
     thread::scope(|outer| {
         // The entry count moves without a notice, so clients are nudged while a sync runs; the
-        // same loop carries a cancel from the Task to the walk.
+        // same loop carries a cancel, and the Paused state, from the Task to the walk.
         if let Some(task) = &task {
             outer.spawn(|| {
                 while !done.load(Ordering::Relaxed) {
@@ -967,14 +1041,20 @@ fn sync_volumes(
                     if task.is_cancelled() {
                         shared.progress.cancel.store(true, Ordering::Relaxed);
                     }
+                    shared.progress.paused.store(task.is_paused(), Ordering::Relaxed);
                     thread::sleep(PROGRESS_NUDGE);
                 }
             });
         }
         thread::scope(|scope| {
             for (id, mount) in &mounts {
-                let failed = &failed;
+                let (failed, task) = (&failed, &task);
                 scope.spawn(move || {
+                    if let Some(task) = task {
+                        task.enter_thread();
+                        // A Paused Sync does not start reading a Location.
+                        task.wait_while_paused();
+                    }
                     let cause = format!("volume {}", mount.display());
                     let remote = shared.index.read().volume(*id).is_some_and(|v| v.is_remote());
                     // Stamped before the walk: changes made while it runs are not covered.
@@ -1044,6 +1124,7 @@ fn sync_volumes(
     }
     let cancelled = shared.progress.cancelled();
     shared.progress.cancel.store(false, Ordering::Relaxed);
+    shared.progress.paused.store(false, Ordering::Relaxed);
     cancelled
 }
 
@@ -1167,7 +1248,7 @@ pub fn refresh_duplicates(shared: &Arc<Shared>) {
         || (state.cancelled_under.as_ref() == Some(&exclusions) && fresh);
     drop(state);
     if !current && matches!(shared.status.lock().phase, Phase::Idle) {
-        start_hashing(shared);
+        start_search(shared, StartedBy::App);
     }
 }
 
@@ -1196,6 +1277,19 @@ fn excluded_files(shared: &Shared, text: &str) -> (BitSet, Option<String>) {
 /// Searches for Duplicates redone at most this often because the Index changed.
 const DUPLICATES_MAX_AGE: Duration = Duration::from_secs(300);
 
+/// A finished Duplicate search's Result: the groups found, then the files Duplicate Exclusions
+/// left out, if any.
+fn search_result(groups: usize, skipped: u64) -> String {
+    let found = match groups {
+        0 => "No Duplicates found".to_owned(),
+        n => format!("{} found", format::counted(n as u64, "group")),
+    };
+    if skipped == 0 {
+        return found;
+    }
+    format!("{found}, {} skipped by Duplicate Exclusions", format::counted(skipped, "file"))
+}
+
 struct HashingDone(Arc<Shared>);
 
 impl Drop for HashingDone {
@@ -1204,22 +1298,33 @@ impl Drop for HashingDone {
         self.0.hash_progress.done.store(0, Ordering::Relaxed);
         self.0.hash_progress.total.store(0, Ordering::Relaxed);
         self.0.hash_progress.stage.store(0, Ordering::Relaxed);
+        self.0.hash_progress.paused.store(false, Ordering::Relaxed);
         self.0.hashing.store(false, Ordering::Relaxed);
     }
 }
 
+/// Starts a search for Duplicates the user asked for (Rescan), at full speed. One the app
+/// started is already running: it runs anyway.
 pub fn start_hashing(shared: &Arc<Shared>) {
+    shared.tasks.run_anyway_kinds(&[TaskKind::DuplicateSearch]);
+    start_search(shared, StartedBy::User);
+}
+
+fn start_search(shared: &Arc<Shared>, started_by: StartedBy) {
     if shared.hashing.swap(true, Ordering::Relaxed) {
         return;
     }
     let generation = shared.index.read().generation();
     let shared = shared.clone();
-    let task = Arc::new(Mutex::new(Some(shared.tasks.begin(
+    let task = Arc::new(Mutex::new(Some(shared.tasks.begin_as(
         TaskKind::DuplicateSearch,
         "Duplicate search".into(),
         true,
+        started_by,
     ))));
     let cancel = task.lock().as_ref().expect("just begun").cancel_flag();
+    let paused = task.lock().as_ref().is_some_and(TaskHandle::is_paused);
+    shared.hash_progress.paused.store(paused, Ordering::Relaxed);
     // Redraws the progress while files are hashed, and reports it to the Task.
     {
         let shared = shared.clone();
@@ -1230,6 +1335,7 @@ pub fn start_hashing(shared: &Arc<Shared>) {
                 let total = shared.hash_progress.total.load(Ordering::Relaxed);
                 if let Some(task) = task.lock().as_ref() {
                     task.set_progress(shared.hash_progress.done.load(Ordering::Relaxed), (total > 0).then_some(total));
+                    shared.hash_progress.paused.store(task.is_paused(), Ordering::Relaxed);
                 }
                 (shared.repaint)();
             }
@@ -1238,6 +1344,9 @@ pub fn start_hashing(shared: &Arc<Shared>) {
     let spawned = thread::Builder::new().name("ve-hasher".into()).spawn({
         let shared = shared.clone();
         move || {
+            if let Some(task) = task.lock().as_ref() {
+                task.enter_thread();
+            }
             // Clears `hashing` even if the search panics, so Rescan and `dupe:` keep working.
             let done = HashingDone(shared.clone());
             let exclusions = shared.duplicate_exclusions.lock().clone();
@@ -1252,6 +1361,10 @@ pub fn start_hashing(shared: &Arc<Shared>) {
                 &shared.hash_progress,
                 &cancel,
             );
+            // Read before `done` zeroes them: the Task keeps where its last stage got to.
+            let hashed = &shared.hash_progress;
+            let (searched, total) = (hashed.done.load(Ordering::Relaxed), hashed.total.load(Ordering::Relaxed));
+            let found = groups.len();
             if let Some(path) = &path
                 && let Err(e) = cache.save(path)
             {
@@ -1281,12 +1394,11 @@ pub fn start_hashing(shared: &Arc<Shared>) {
             drop(state);
             drop(done);
             if let Some(task) = task.lock().take() {
+                task.set_progress(searched, (total > 0).then_some(total));
                 task.finish(if cancelled {
                     Outcome::Cancelled
-                } else if stats.excluded > 0 {
-                    Outcome::Done(format!("{} files skipped by Duplicate Exclusions", format::count(stats.excluded)))
                 } else {
-                    Outcome::Done(String::new())
+                    Outcome::Done(search_result(found, stats.excluded))
                 });
             }
             (shared.repaint)();
@@ -1406,6 +1518,7 @@ mod tests {
             busy: AtomicBool::new(false),
             duplicates: Mutex::new(DuplicateState::default()),
             cleanables: Mutex::new(CleanableSet::default()),
+            cleaner: cleaner::Cleaner::default(),
             hash_progress: HashProgress::default(),
             duplicate_exclusions: Mutex::new(String::new()),
             remote_names: Mutex::new(HashMap::new()),
@@ -1422,6 +1535,9 @@ mod tests {
             tasks: Tasks::new(),
             permissions: Default::default(),
             agents: Default::default(),
+            proposals: proposals::Store::load(None),
+            trash_mover: Mutex::new(None),
+            trash_moves: AtomicU64::new(0),
             repaint: Arc::new(|| {}),
         }
     }
@@ -1548,5 +1664,16 @@ mod tests {
         shared.resolve("volume /a");
         let problems = shared.status.lock().problems.clone();
         assert_eq!(problems, vec![("volume /b".to_owned(), "Could not read /b".to_owned())]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_duplicate_search_result_names_the_groups_found_and_the_files_skipped() {
+        assert_eq!(search_result(0, 0), "No Duplicates found");
+        assert_eq!(search_result(1, 0), "1 group found");
+        assert_eq!(search_result(2, 1), "2 groups found, 1 file skipped by Duplicate Exclusions");
+        assert_eq!(
+            search_result(1_234, 5),
+            "1,234 groups found, 5 files skipped by Duplicate Exclusions"
+        );
     }
 }

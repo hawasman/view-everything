@@ -1,7 +1,7 @@
 //! WebDAV Remotes: Basic auth with the password in the OS keyring, walking the server folder by
 //! folder with `PROPFIND Depth: 1`, since many servers refuse `Depth: infinity`.
 
-use crate::remote::Applier;
+use crate::remote::{Applier, Protocol};
 use crate::s3::{agent_config, forget_secret, read_secret};
 use crate::xml::{self, Ev};
 use crate::{Progress, SharedIndex};
@@ -212,6 +212,20 @@ fn walk(
 /// Brings a WebDAV Remote's Entries up to date with what its server lists now.
 pub fn sync(index: &SharedIndex, volume: VolumeId, progress: &Progress) -> io::Result<()> {
     sync_with(index, volume, progress, &password)
+}
+
+impl Protocol for WebdavRemote {
+    fn sync(&self, index: &SharedIndex, volume: VolumeId, progress: &Progress) -> io::Result<()> {
+        sync(index, volume, progress)
+    }
+
+    fn check(&self, secret: Option<&str>) -> io::Result<()> {
+        check_remote(self, secret)
+    }
+
+    fn forget_secret(&self) {
+        forget_password(self);
+    }
 }
 
 /// [`sync`] with `auth` giving the password (a test double, or the keyring).

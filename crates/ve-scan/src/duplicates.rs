@@ -11,7 +11,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use ve_core::{BitSet, EntryId};
+use ve_core::{BitSet, EntryId, Index};
 
 use crate::SharedIndex;
 
@@ -29,6 +29,8 @@ pub struct HashProgress {
     pub stage: AtomicU64,
     pub done: AtomicU64,
     pub total: AtomicU64,
+    /// Set while the search's Task is Paused: no further file is read until it clears.
+    pub paused: AtomicBool,
 }
 
 /// Files with identical content.
@@ -124,51 +126,48 @@ pub fn find(
     let mut kept: std::collections::HashSet<(usize, u64)> = std::collections::HashSet::new();
     // Stage 1: equal Logical Size, hard links collapsed. The Index is read one Volume at a
     // time, so a sync is never held off for the whole walk.
-    let mut by_size: HashMap<u64, Vec<Candidate>> = HashMap::new();
     let volumes: Vec<_> = index
         .read()
         .volumes()
         .filter(|(_, v)| v.online && !v.is_remote())
         .map(|(_, v)| (v.identity.clone(), v.root))
         .collect();
+    let min_size = min_size.max(1);
+    // Most files hold their size alone: a candidate (with room for its cached hashes) is built
+    // only for a size held more than once, found from the sizes alone.
+    let shared_sizes = sizes_held_twice(index, volumes.iter().map(|&(_, root)| root), min_size, excluded);
+    let mut by_size: HashMap<u64, Vec<Candidate>> = HashMap::new();
     for (identity, root) in volumes {
         let volume = scanned.len();
         scanned.push(identity);
         let index = index.read();
         let mut links = std::collections::HashSet::new();
-        let mut stack = vec![root];
-        while let Some(dir) = stack.pop() {
-            for child in index.children(dir) {
-                if index.is_dir(child) {
-                    stack.push(child);
-                    continue;
+        each_file(&index, root, min_size, |child, size| {
+            let key = index.key(child);
+            // Excluded files count as absent: a hard link to one must not consume the key.
+            if excluded.contains(child.index()) {
+                if !index.is_hardlinked(child) || kept.insert((volume, key)) {
+                    stats.excluded += 1;
                 }
-                let (size, key) = (index.logical(child), index.key(child));
-                if size < min_size.max(1) {
-                    continue;
-                }
-                // Excluded files count as absent: a hard link to one must not consume the key.
-                if excluded.contains(child.index()) {
-                    if !index.is_hardlinked(child) || kept.insert((volume, key)) {
-                        stats.excluded += 1;
-                    }
-                    kept.insert((volume, key));
-                    continue;
-                }
-                if index.is_hardlinked(child) && !links.insert(key) {
-                    continue;
-                }
-                by_size.entry(size).or_default().push(Candidate {
-                    id: child,
-                    volume,
-                    key,
-                    size,
-                    modified: index.modified(child),
-                    cached: None,
-                });
+                kept.insert((volume, key));
+                return;
             }
-        }
+            if shared_sizes.binary_search(&size).is_err() || (index.is_hardlinked(child) && !links.insert(key)) {
+                return;
+            }
+            by_size.entry(size).or_default().push(Candidate {
+                id: child,
+                volume,
+                key,
+                size,
+                modified: index.modified(child),
+                cached: None,
+            });
+        });
     }
+    drop(shared_sizes);
+    // Each name of a hard-linked file was counted (as was a file a Sync since changed): a size
+    // can still be left with one candidate.
     by_size.retain(|_, files| files.len() > 1);
     let mut files: Vec<Candidate> = by_size.into_values().flatten().collect();
     for file in &mut files {
@@ -231,6 +230,48 @@ pub fn find(
     (result, stats)
 }
 
+/// Calls `f` with each file of at least `min_size` under `root`, and its Logical Size.
+fn each_file(index: &Index, root: EntryId, min_size: u64, mut f: impl FnMut(EntryId, u64)) {
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        for child in index.children(dir) {
+            if index.is_dir(child) {
+                stack.push(child);
+            } else if index.logical(child) >= min_size {
+                f(child, index.logical(child));
+            }
+        }
+    }
+}
+
+/// The Logical Sizes, sorted, that at least two files of at least `min_size` under `roots` hold
+/// (`excluded` left out; each name of a hard-linked file counts). Files are counted first so
+/// the sizes take one exact allocation, 8 bytes a file. A Sync between the walks can only
+/// make a size be missed until the next search.
+fn sizes_held_twice(index: &SharedIndex, roots: impl Iterator<Item = EntryId> + Clone, min_size: u64, excluded: &BitSet) -> Vec<u64> {
+    let walk = |f: &mut dyn FnMut(EntryId, u64)| {
+        for root in roots.clone() {
+            each_file(&index.read(), root, min_size, |id, size| {
+                if !excluded.contains(id.index()) {
+                    f(id, size);
+                }
+            });
+        }
+    };
+    let mut count = 0;
+    walk(&mut |_, _| count += 1);
+    let mut sizes = Vec::with_capacity(count);
+    walk(&mut |_, size| sizes.push(size));
+    sizes.sort_unstable();
+    let mut held_twice: Vec<u64> = sizes
+        .chunk_by(|a, b| a == b)
+        .filter(|run| run.len() > 1)
+        .map(|run| run[0])
+        .collect();
+    held_twice.shrink_to_fit();
+    held_twice
+}
+
 fn placeholder() -> Candidate {
     Candidate {
         id: EntryId(0),
@@ -264,11 +305,15 @@ fn hash_stage(
     for (file, slot) in files.iter_mut().zip(results.iter_mut()) {
         by_volume.entry(file.volume).or_default().push((file, slot));
     }
+    // One thread per Volume, at the priority of the thread running the search.
+    let background = crate::priority::current_thread_lowered();
     std::thread::scope(|scope| {
         for (_, batch) in by_volume {
             let (hashed, hits) = (&hashed, &hits);
             scope.spawn(move || {
+                crate::priority::inherit(background);
                 for (file, slot) in batch {
+                    crate::wait_while_paused(&progress.paused, cancel);
                     if cancel.load(Ordering::Relaxed) {
                         return;
                     }

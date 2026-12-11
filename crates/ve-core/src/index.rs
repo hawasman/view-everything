@@ -1,7 +1,9 @@
 use crate::column::{Rank, Seq, SparseColumn, U64Column};
 use crate::owner::{Owner, OwnerId};
+use crate::remote::{AzureRemote, FtpRemote, Remote, S3Remote, SshRemote, WebdavRemote};
 use hashbrown::HashTable;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
@@ -47,478 +49,6 @@ pub struct EntryMeta {
     pub hardlinked: bool,
 }
 
-/// An SSH Remote: a folder on another machine, indexed over `ssh` without mounting it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct SshRemote {
-    /// `user@host` or an `~/.ssh/config` alias, as given to `ssh`.
-    pub host: String,
-    /// Absolute folder on the server.
-    pub path: String,
-}
-
-/// An S3 Remote: a bucket, or a prefix in one, listed over the S3 API. It holds no secret: typed
-/// keys keep their secret in the OS keyring, under the Remote's identity.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-// No `skip_serializing_if` on the Options: bincode (the saved Index) cannot read back a skipped field.
-pub struct S3Remote {
-    pub bucket: String,
-    /// Folder-like prefix without leading or trailing `/`; empty for the whole bucket.
-    #[serde(default)]
-    pub prefix: String,
-    /// `https://host[:port]` of a custom endpoint (R2, MinIO, B2, Wasabi); `None` is AWS.
-    #[serde(default)]
-    pub endpoint: Option<String>,
-    pub region: String,
-    /// `endpoint/bucket/key` rather than `bucket.endpoint/key`.
-    #[serde(default)]
-    pub path_style: bool,
-    /// A named profile of `~/.aws`; `None` is the standard chain (environment, then `default`).
-    #[serde(default)]
-    pub profile: Option<String>,
-    /// Access key ID of keys typed into the dialog; its secret is in the keyring.
-    #[serde(default)]
-    pub access_key: Option<String>,
-}
-
-impl S3Remote {
-    /// A Remote from what the user typed. `endpoint` may omit the scheme (https is assumed).
-    pub fn new(
-        bucket: &str,
-        prefix: &str,
-        endpoint: &str,
-        region: &str,
-        path_style: bool,
-        profile: &str,
-        access_key: &str,
-    ) -> Result<S3Remote, String> {
-        let bucket = bucket.trim();
-        if bucket.is_empty() || bucket.contains(|c: char| c == '/' || c.is_whitespace()) {
-            return Err("Bucket must be a bucket name, without slashes".into());
-        }
-        let region = region.trim();
-        if region.is_empty() || region.contains(|c: char| c == '/' || c.is_whitespace()) {
-            return Err("Region is required, such as us-east-1 (auto for Cloudflare R2)".into());
-        }
-        let endpoint = endpoint.trim().trim_end_matches('/');
-        let endpoint = match endpoint {
-            "" => None,
-            e if e.contains(char::is_whitespace) => return Err("Endpoint must be a URL or host name".into()),
-            e if e.starts_with("http://") || e.starts_with("https://") => Some(e.to_owned()),
-            e if e.contains("://") => return Err("Endpoint must be http:// or https://".into()),
-            e => Some(format!("https://{e}")),
-        };
-        let some = |text: &str| Some(text.trim().to_owned()).filter(|t| !t.is_empty());
-        Ok(S3Remote {
-            bucket: bucket.into(),
-            prefix: prefix.trim().trim_matches('/').into(),
-            endpoint,
-            region: region.into(),
-            path_style,
-            profile: some(profile),
-            access_key: some(access_key),
-        })
-    }
-
-    /// `host[:port]` of the endpoint, or the AWS host of the region.
-    pub fn endpoint_host(&self) -> String {
-        match &self.endpoint {
-            Some(e) => e
-                .split_once("://")
-                .map_or(e.as_str(), |(_, rest)| rest)
-                .trim_end_matches('/')
-                .to_owned(),
-            None => format!("s3.{}.amazonaws.com", self.region),
-        }
-    }
-
-    /// Whether requests go to `endpoint/bucket/key`: when chosen, and always for an endpoint
-    /// named by an IP address or `localhost`, which cannot carry the bucket as a subdomain.
-    pub fn uses_path_style(&self) -> bool {
-        let host = self.endpoint_host();
-        let name = match host.strip_prefix('[') {
-            Some(v6) => v6.split(']').next().unwrap_or(v6),
-            None => host
-                .rsplit_once(':')
-                .filter(|(_, port)| port.parse::<u16>().is_ok())
-                .map_or(host.as_str(), |(name, _)| name),
-        };
-        self.path_style || name.eq_ignore_ascii_case("localhost") || name.parse::<std::net::IpAddr>().is_ok()
-    }
-
-    /// `s3:<endpoint-host>/<bucket>/<prefix>`: the same Location wherever it is listed.
-    pub fn identity(&self) -> String {
-        format!("s3:{}/{}/{}", self.endpoint_host(), self.bucket, self.prefix)
-    }
-
-    /// `s3://bucket/prefix`, with the host of a custom endpoint, for display.
-    pub fn label(&self) -> String {
-        let name = format!("s3://{}/{}", self.bucket, self.prefix);
-        match &self.endpoint {
-            Some(_) => format!("{name} ({})", self.endpoint_host()),
-            None => name,
-        }
-    }
-}
-
-/// How an FTP Remote secures the connection.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum FtpTls {
-    /// Explicit FTPS (`AUTH TLS`): a server that will not secure the connection is refused.
-    #[default]
-    Explicit,
-    /// Plain FTP, chosen on purpose: the password crosses the network in clear text.
-    Plain,
-}
-
-/// An FTP Remote: a folder on an FTP server, listed in passive mode. It holds no password: that
-/// is in the OS keyring, under the Remote's identity.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct FtpRemote {
-    pub host: String,
-    pub port: u16,
-    pub user: String,
-    /// Absolute folder on the server.
-    pub path: String,
-    #[serde(default)]
-    pub tls: FtpTls,
-}
-
-impl FtpRemote {
-    /// A Remote from what the user typed. An empty path is the server's root.
-    pub fn new(host: &str, port: u16, user: &str, path: &str, tls: FtpTls) -> Result<FtpRemote, String> {
-        let (host, user, path) = (host.trim(), user.trim(), path.trim());
-        if host.is_empty() || host.contains(|c: char| c.is_whitespace() || "/@".contains(c)) {
-            return Err("Host must be a host name or address, such as ftp.example.com".into());
-        }
-        if port == 0 {
-            return Err("Port must be 1 to 65535 (FTP is usually 21)".into());
-        }
-        if user.is_empty() || user.contains(|c: char| c.is_whitespace() || "/@:".contains(c)) {
-            return Err("User is required (anonymous for a public server)".into());
-        }
-        if !path.is_empty() && !path.starts_with('/') {
-            return Err("Path must be an absolute folder, such as /pub".into());
-        }
-        let path = path.trim_end_matches('/');
-        Ok(FtpRemote {
-            host: host.into(),
-            port,
-            user: user.into(),
-            path: if path.is_empty() { "/".into() } else { path.into() },
-            tls,
-        })
-    }
-
-    /// A public server: it needs no password in the keyring.
-    pub fn is_anonymous(&self) -> bool {
-        matches!(self.user.as_str(), "anonymous" | "ftp")
-    }
-
-    /// `ftp://user@host:port/path`: the same Location wherever it is listed.
-    pub fn identity(&self) -> String {
-        format!("ftp://{}@{}:{}{}", self.user, self.host, self.port, self.path)
-    }
-}
-
-/// A WebDAV Remote: a folder on a WebDAV server, walked one folder at a time. It holds no
-/// password: that is in the OS keyring, under the Remote's identity.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct WebdavRemote {
-    /// `https://host[:port]/path` of the folder, without a trailing `/`.
-    pub url: String,
-    /// Basic-auth user; empty for a server that needs none.
-    #[serde(default)]
-    pub user: String,
-}
-
-impl WebdavRemote {
-    /// A Remote from what the user typed. The user is typed apart from the URL, never inside it.
-    pub fn new(url: &str, user: &str) -> Result<WebdavRemote, String> {
-        let (url, user) = (url.trim().trim_end_matches('/'), user.trim());
-        let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
-        let host = rest.map_or("", |r| r.split('/').next().unwrap_or(""));
-        if host.is_empty() || url.contains(|c: char| c.is_whitespace() || "?#".contains(c)) {
-            return Err("URL must be a folder such as https://host/dav (no query)".into());
-        }
-        if host.contains('@') {
-            return Err("Type the user in User, not in the URL".into());
-        }
-        if user.contains(|c: char| c.is_whitespace() || c == ':') {
-            return Err("User must not contain spaces or a colon".into());
-        }
-        Ok(WebdavRemote {
-            url: url.into(),
-            user: user.into(),
-        })
-    }
-
-    /// `webdav:user@https://host/path`: the same Location wherever it is listed.
-    pub fn identity(&self) -> String {
-        match self.user.is_empty() {
-            true => format!("webdav:{}", self.url),
-            false => format!("webdav:{}@{}", self.user, self.url),
-        }
-    }
-}
-
-/// An Azure Blob Remote: a container, or a prefix in one, listed flat like S3. It holds no
-/// secret: the account key or SAS token is in the OS keyring, under the Remote's identity.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct AzureRemote {
-    pub account: String,
-    pub container: String,
-    /// Folder-like prefix without leading or trailing `/`; empty for the whole container.
-    #[serde(default)]
-    pub prefix: String,
-    /// `https://host[:port][/account]` of a custom endpoint (Azurite, sovereign clouds); `None` is
-    /// `https://<account>.blob.core.windows.net`.
-    #[serde(default)]
-    pub endpoint: Option<String>,
-    /// The secret is a SAS token rather than an account key.
-    #[serde(default)]
-    pub sas: bool,
-}
-
-impl AzureRemote {
-    /// A Remote from what the user typed. `endpoint` may omit the scheme (https is assumed).
-    pub fn new(account: &str, container: &str, prefix: &str, endpoint: &str, sas: bool) -> Result<AzureRemote, String> {
-        let (account, container) = (account.trim(), container.trim());
-        if account.is_empty() || account.contains(|c: char| !c.is_ascii_alphanumeric()) {
-            return Err("Account must be the storage account name, letters and digits only".into());
-        }
-        if container.is_empty() || container.contains(|c: char| c == '/' || c.is_whitespace()) {
-            return Err("Container must be a container name, without slashes".into());
-        }
-        let endpoint = endpoint.trim().trim_end_matches('/');
-        let endpoint = match endpoint {
-            "" => None,
-            e if e.contains(|c: char| c.is_whitespace() || "?#".contains(c)) => return Err("Endpoint must be a URL or host name".into()),
-            e if e.starts_with("http://") || e.starts_with("https://") => Some(e.to_owned()),
-            e if e.contains("://") => return Err("Endpoint must be http:// or https://".into()),
-            e => Some(format!("https://{e}")),
-        };
-        Ok(AzureRemote {
-            account: account.into(),
-            container: container.into(),
-            prefix: prefix.trim().trim_matches('/').into(),
-            endpoint,
-            sas,
-        })
-    }
-
-    /// The service URL: the custom endpoint, or the account's Blob endpoint.
-    pub fn base_url(&self) -> String {
-        self.endpoint
-            .clone()
-            .unwrap_or_else(|| format!("https://{}.blob.core.windows.net", self.account))
-    }
-
-    /// `azure:<service host and path>/<container>/<prefix>`: the same Location wherever it is listed.
-    pub fn identity(&self) -> String {
-        let base = self.base_url();
-        let base = base.split_once("://").map_or(base.as_str(), |(_, rest)| rest);
-        format!("azure:{base}/{}/{}", self.container, self.prefix)
-    }
-
-    /// `azure://account/container/prefix`, with the host of a custom endpoint, for display.
-    pub fn label(&self) -> String {
-        let name = format!("azure://{}/{}/{}", self.account, self.container, self.prefix);
-        match &self.endpoint {
-            Some(e) => format!("{name} ({})", e.split_once("://").map_or(e.as_str(), |(_, rest)| rest)),
-            None => name,
-        }
-    }
-}
-
-/// A Remote Location: storage reached over a network protocol, read-only.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Remote {
-    // First: an SSH Remote's `host` and `path` alone would also match this one's fields.
-    Ftp(FtpRemote),
-    Ssh(SshRemote),
-    S3(S3Remote),
-    // Last: their fields (`url`, `account`) are their own, so no other kind matches them.
-    Webdav(WebdavRemote),
-    Azure(AzureRemote),
-}
-
-impl Remote {
-    /// An SSH Remote from what the user typed. The host must be safe to hand to `ssh` as an
-    /// argument and the path absolute (the server's shell would not expand `~` in quotes).
-    pub fn new(host: &str, path: &str) -> Result<Remote, String> {
-        let (host, path) = (host.trim(), path.trim());
-        if host.is_empty() || host.starts_with('-') || host.contains(char::is_whitespace) {
-            return Err("Host must be user@host or a name from ~/.ssh/config".into());
-        }
-        if !path.starts_with('/') {
-            return Err("Path must be an absolute folder, such as /srv/backup".into());
-        }
-        let path = if path.len() > 1 { path.trim_end_matches('/') } else { path };
-        Ok(Remote::Ssh(SshRemote {
-            host: host.into(),
-            path: if path.is_empty() { "/".into() } else { path.into() },
-        }))
-    }
-
-    /// The kind's own behaviour: the one `match` over kinds in ve-core.
-    fn kind_impl(&self) -> &dyn RemoteKind {
-        match self {
-            Remote::Ssh(r) => r,
-            Remote::S3(r) => r,
-            Remote::Ftp(r) => r,
-            Remote::Webdav(r) => r,
-            Remote::Azure(r) => r,
-        }
-    }
-
-    /// What makes this Remote the same Location wherever it is listed: `ssh:user@host:/path`,
-    /// `s3:host/bucket/prefix` or `ftp://user@host:port/path`.
-    pub fn identity(&self) -> String {
-        self.kind_impl().identity()
-    }
-
-    /// `user@host:/path` or `s3://bucket/prefix`, for display.
-    pub fn label(&self) -> String {
-        self.kind_impl().label()
-    }
-
-    /// What to show for this Remote: the user's `name` when it has one (trimmed, not empty), else
-    /// its [`label`](Remote::label). The name is kept in the settings, not in the Remote, so it
-    /// never changes the Remote's identity or the saved Index.
-    pub fn display_name(&self, name: Option<&str>) -> String {
-        match name.map(str::trim).filter(|n| !n.is_empty()) {
-            Some(name) => name.to_owned(),
-            None => self.label(),
-        }
-    }
-
-    /// The protocol, for the Remote · tag.
-    pub fn kind(&self) -> &'static str {
-        self.kind_impl().kind()
-    }
-
-    /// Whether it may keep a secret in the OS keyring, under its identity.
-    pub fn has_secret(&self) -> bool {
-        self.kind_impl().has_secret()
-    }
-
-    /// Whether it cannot connect without a secret.
-    pub fn needs_secret(&self) -> bool {
-        self.kind_impl().needs_secret()
-    }
-
-    /// The Volume's filesystem type and SyncState for this Remote. The SyncState's variant order
-    /// is the saved Index's wire format: a new kind goes last.
-    fn sync_state(&self) -> (&'static str, SyncState) {
-        match self {
-            Remote::Ssh(r) => ("ssh", SyncState::Ssh(r.clone())),
-            Remote::S3(r) => ("s3", SyncState::S3(r.clone())),
-            Remote::Ftp(r) => ("ftp", SyncState::Ftp(r.clone())),
-            Remote::Webdav(r) => ("webdav", SyncState::Webdav(r.clone())),
-            Remote::Azure(r) => ("azure", SyncState::Azure(r.clone())),
-        }
-    }
-}
-
-/// What a Remote kind defines in ve-core; sync and check live in ve-scan's module for the kind.
-trait RemoteKind {
-    fn identity(&self) -> String;
-    fn label(&self) -> String;
-    fn kind(&self) -> &'static str;
-    fn has_secret(&self) -> bool {
-        false
-    }
-    fn needs_secret(&self) -> bool {
-        false
-    }
-}
-
-impl RemoteKind for SshRemote {
-    fn identity(&self) -> String {
-        format!("ssh:{}:{}", self.host, self.path)
-    }
-    fn label(&self) -> String {
-        format!("{}:{}", self.host, self.path)
-    }
-    fn kind(&self) -> &'static str {
-        "SSH"
-    }
-}
-
-impl RemoteKind for S3Remote {
-    fn identity(&self) -> String {
-        S3Remote::identity(self)
-    }
-    fn label(&self) -> String {
-        S3Remote::label(self)
-    }
-    fn kind(&self) -> &'static str {
-        "S3"
-    }
-    fn has_secret(&self) -> bool {
-        self.access_key.is_some()
-    }
-    fn needs_secret(&self) -> bool {
-        self.access_key.is_some()
-    }
-}
-
-impl RemoteKind for FtpRemote {
-    fn identity(&self) -> String {
-        FtpRemote::identity(self)
-    }
-    fn label(&self) -> String {
-        FtpRemote::identity(self)
-    }
-    fn kind(&self) -> &'static str {
-        "FTP"
-    }
-    fn has_secret(&self) -> bool {
-        true
-    }
-    fn needs_secret(&self) -> bool {
-        !self.is_anonymous()
-    }
-}
-
-impl RemoteKind for WebdavRemote {
-    fn identity(&self) -> String {
-        WebdavRemote::identity(self)
-    }
-    fn label(&self) -> String {
-        self.url.clone()
-    }
-    fn kind(&self) -> &'static str {
-        "WebDAV"
-    }
-    fn has_secret(&self) -> bool {
-        !self.user.is_empty()
-    }
-    fn needs_secret(&self) -> bool {
-        !self.user.is_empty()
-    }
-}
-
-impl RemoteKind for AzureRemote {
-    fn identity(&self) -> String {
-        AzureRemote::identity(self)
-    }
-    fn label(&self) -> String {
-        AzureRemote::label(self)
-    }
-    fn kind(&self) -> &'static str {
-        "Azure Blob"
-    }
-    fn has_secret(&self) -> bool {
-        true
-    }
-    fn needs_secret(&self) -> bool {
-        true
-    }
-}
-
 /// Refresh interval meaning Manual: too long to ever come due.
 pub const MANUAL_REFRESH: Duration = Duration::from_secs(u32::MAX as u64);
 
@@ -539,20 +69,6 @@ pub enum SyncState {
     Webdav(WebdavRemote),
     /// A Remote: list the container again and apply differences. Last, as above.
     Azure(AzureRemote),
-}
-
-impl SyncState {
-    /// The Remote this is the state of, if it is one.
-    pub fn remote(&self) -> Option<Remote> {
-        match self {
-            SyncState::Ssh(r) => Some(Remote::Ssh(r.clone())),
-            SyncState::S3(r) => Some(Remote::S3(r.clone())),
-            SyncState::Ftp(r) => Some(Remote::Ftp(r.clone())),
-            SyncState::Webdav(r) => Some(Remote::Webdav(r.clone())),
-            SyncState::Azure(r) => Some(Remote::Azure(r.clone())),
-            SyncState::Walk | SyncState::Ntfs { .. } => None,
-        }
-    }
 }
 
 /// A Volume's total and free bytes, as measured at a sync.
@@ -632,8 +148,8 @@ const MAGIC: &[u8; 8] = b"VEINDEX\0";
 /// v2 adds Last Synced and capacity per Volume; v3 adds the Volume's identity; v4 adds Remotes; v5 adds creation time;
 /// v6 stores sizes and creation time (in seconds) in 4 bytes per Entry; v7 interns names, keeps
 /// modification time in seconds, stores children as id ranges and only the unpredictable
-/// On-disk Sizes and creation times; v8 adds Owners (ADR-0014).
-const FORMAT_VERSION: u32 = 8;
+/// On-disk Sizes and creation times; v8 adds Owners (ADR-0014); v9 front-codes names (ADR-0017).
+const FORMAT_VERSION: u32 = 9;
 
 /// A time as stored: whole seconds since the Unix epoch, as the bits of an `i64`.
 fn secs(nanos: i64) -> u64 {
@@ -654,61 +170,425 @@ fn predicted_on_disk(is_dir: bool, logical: u64) -> u64 {
     }
 }
 
-/// Every distinct Entry name once; an Entry refers to its name by number.
-#[derive(Serialize, Deserialize)]
-struct Names {
-    /// Where each name starts in `bytes`; one more entry than names.
-    starts: Vec<u32>,
-    bytes: String,
-    /// Name number by name. Only inserting needs it: built by the first [`Names::intern`]
-    /// after a load, dropped by [`Index::idle`].
-    #[serde(skip)]
-    lookup: Option<(RandomState, HashTable<u32>)>,
+/// Names per front-coded block: a block's first name is stored whole, so reading any name
+/// decodes at most this many (ADR-0017).
+const NAME_BLOCK: usize = 16;
+
+/// Appends `value` as LEB128: seven bits a byte, low bits first.
+fn push_length(out: &mut Vec<u8>, mut value: usize) {
+    while value >= 0x80 {
+        out.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
 }
 
-impl Default for Names {
-    fn default() -> Self {
-        Names {
-            starts: vec![0],
-            bytes: String::new(),
-            lookup: None,
+/// Reads a number written by [`push_length`] at `*at`, moving past it.
+#[inline]
+fn read_length(bytes: &[u8], at: &mut usize) -> Option<usize> {
+    let mut value = 0;
+    for shift in [0, 7, 14, 21, 28] {
+        let byte = *bytes.get(*at)?;
+        *at += 1;
+        value |= usize::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
         }
     }
+    None
+}
+
+/// How much of `name`, the `n`th, is left out of the stored text: nothing for a block's first
+/// name, otherwise the prefix it shares with `last`, cut back to a character boundary.
+fn shared_len(n: u32, last: &str, name: &str) -> usize {
+    if (n as usize).is_multiple_of(NAME_BLOCK) {
+        return 0;
+    }
+    let mut shared = last.bytes().zip(name.bytes()).take_while(|(a, b)| a == b).count();
+    while !name.is_char_boundary(shared) {
+        shared -= 1;
+    }
+    shared
+}
+
+/// Records the `n`th name, `shared` of whose `len` bytes are left out: its lengths in `lengths`,
+/// and where its block starts in `blocks` if it begins one. `text` is the stored text so far.
+fn push_lengths(n: u32, shared: usize, len: usize, text: usize, blocks: &mut Vec<(u32, u32)>, lengths: &mut Vec<u8>) {
+    if (n as usize).is_multiple_of(NAME_BLOCK) {
+        let offset = |at: usize| u32::try_from(at).expect("Index name storage exceeds 4 GiB");
+        blocks.push((offset(text), offset(lengths.len())));
+    } else {
+        push_length(lengths, shared);
+    }
+    push_length(lengths, len - shared);
+}
+
+/// A `Vec<u8>` that serde reads and writes as one run of bytes rather than byte by byte. In a
+/// saved Index it is written as a sequence of bytes and a `String` are: a length, then the bytes.
+#[derive(Default)]
+struct Bytes(Vec<u8>);
+
+impl Serialize for Bytes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Bytes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Bytes, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = Bytes;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("bytes")
+            }
+            fn visit_byte_buf<E: serde::de::Error>(self, bytes: Vec<u8>) -> Result<Bytes, E> {
+                Ok(Bytes(bytes))
+            }
+            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Bytes, E> {
+                Ok(Bytes(bytes.to_vec()))
+            }
+        }
+        deserializer.deserialize_byte_buf(Visitor)
+    }
+}
+
+/// Where a name is in a [`NameStore`]: its number, and where its lengths and text start.
+#[derive(Clone, Copy, Default)]
+struct NamePos {
+    n: u32,
+    lengths: usize,
+    text: usize,
+}
+
+/// Every distinct Entry name once, numbered, front-coded in blocks of [`NAME_BLOCK`] (ADR-0017):
+/// a block's first name is stored whole, every other name as the length of the prefix it shares
+/// with the name before it plus the rest. The shared prefix ends on a character boundary, so
+/// `text` is whole strings one after another.
+#[derive(Default, Serialize, Deserialize)]
+struct NameStore {
+    len: u32,
+    /// Where each block starts in `text` and in `lengths`.
+    blocks: Vec<(u32, u32)>,
+    /// Per name, as LEB128: the length of the shared prefix (not for a block's first name), then
+    /// the length of its part of `text`.
+    lengths: Bytes,
+    /// The stored part of every name, in number order.
+    text: String,
+    /// The last name, which the next one is front-coded against; read again after a load.
+    #[serde(skip)]
+    last: Option<String>,
+}
+
+impl NameStore {
+    fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// The first name of the block holding name `n`.
+    fn block_start(&self, n: u32) -> Option<NamePos> {
+        let block = n as usize / NAME_BLOCK;
+        let &(text, lengths) = self.blocks.get(block)?;
+        Some(NamePos {
+            n: (block * NAME_BLOCK) as u32,
+            lengths: lengths as usize,
+            text: text as usize,
+        })
+    }
+
+    /// Decodes the name at `at` over the name before it, which `out` holds from `base` on, and
+    /// moves `at` to the next name. `None` if the store is damaged there.
+    #[inline]
+    fn step(&self, at: &mut NamePos, out: &mut String, base: usize) -> Option<()> {
+        let lengths = &self.lengths.0;
+        let shared = if (at.n as usize).is_multiple_of(NAME_BLOCK) {
+            0
+        } else {
+            read_length(lengths, &mut at.lengths)?
+        };
+        let len = read_length(lengths, &mut at.lengths)?;
+        let rest = self.text.get(at.text..at.text.checked_add(len)?)?;
+        let keep = base.checked_add(shared)?;
+        if !out.is_char_boundary(keep) {
+            return None;
+        }
+        out.truncate(keep);
+        out.push_str(rest);
+        at.text += len;
+        at.n += 1;
+        Some(())
+    }
+
+    /// Decodes name `n` into `out` from `base` on.
+    fn decode(&self, n: u32, out: &mut String, base: usize) -> Option<()> {
+        let mut at = self.block_start(n)?;
+        while at.n <= n {
+            self.step(&mut at, out, base)?;
+        }
+        Some(())
+    }
+
+    /// Appends name `n` to `out`. A damaged store appends nothing.
+    fn push_to(&self, n: u32, out: &mut String) {
+        let base = out.len();
+        if self.decode(n, out, base).is_none() {
+            out.truncate(base);
+        }
+    }
+
+    /// Name `n` as stored, if it is stored whole: a block's first name.
+    fn whole(&self, n: u32) -> Option<&str> {
+        let at = self.block_start(n)?;
+        let mut lengths = at.lengths;
+        let len = read_length(&self.lengths.0, &mut lengths)?;
+        self.text.get(at.text..at.text.checked_add(len)?)
+    }
+
+    /// Name `n`: borrowed when it is a block's first name, decoded otherwise.
+    fn get(&self, n: u32) -> Cow<'_, str> {
+        if (n as usize).is_multiple_of(NAME_BLOCK)
+            && let Some(name) = self.whole(n)
+        {
+            return Cow::Borrowed(name);
+        }
+        let mut name = String::new();
+        self.push_to(n, &mut name);
+        Cow::Owned(name)
+    }
+
+    /// Calls `f` with every name numbered in `range`, in order, each decoded over the one before.
+    fn for_each_in(&self, range: std::ops::Range<u32>, mut f: impl FnMut(u32, &str)) {
+        let end = range.end.min(self.len);
+        if range.start >= end {
+            return;
+        }
+        let mut name = String::new();
+        let Some(mut at) = self.block_start(range.start) else {
+            return;
+        };
+        while at.n < end {
+            if (at.n as usize).is_multiple_of(NAME_BLOCK) {
+                match self.block_start(at.n) {
+                    Some(start) => at = start,
+                    None => return,
+                }
+            }
+            let n = at.n;
+            if self.step(&mut at, &mut name, 0).is_none() {
+                return;
+            }
+            if n >= range.start {
+                f(n, &name);
+            }
+        }
+    }
+
+    /// Adds `name` as the next number.
+    fn push(&mut self, name: &str) -> u32 {
+        let n = self.len;
+        let mut last = self.last.take().unwrap_or_default();
+        if last.is_empty() && !(n as usize).is_multiple_of(NAME_BLOCK) {
+            // After a load: the name before is read once.
+            self.push_to(n - 1, &mut last);
+        }
+        let shared = shared_len(n, &last, name);
+        push_lengths(n, shared, name.len(), self.text.len(), &mut self.blocks, &mut self.lengths.0);
+        self.text.push_str(&name[shared..]);
+        last.clear();
+        last.push_str(name);
+        self.last = Some(last);
+        self.len = n.checked_add(1).expect("more than 4 billion distinct names");
+        n
+    }
+}
+
+/// Blocks of names a [`NameReader`] keeps decoded.
+const READER_SLOTS: usize = 64;
+
+/// Reads the names of many Entries without allocating for each: it keeps the blocks of names it
+/// decoded last (ADR-0017), so reading Entries in id order decodes each block about once. Use
+/// it with one Index at a time; it starts afresh whenever the Index has changed.
+#[derive(Default)]
+pub struct NameReader {
+    generation: u64,
+    slots: Vec<NameSlot>,
+    /// The name being decoded.
+    name: String,
+}
+
+/// One decoded block: its names one after another, and where each ends.
+struct NameSlot {
+    block: usize,
+    text: String,
+    ends: [usize; NAME_BLOCK],
+}
+
+impl NameReader {
+    fn read(&mut self, store: &NameStore, generation: u64, n: u32) -> &str {
+        if self.slots.is_empty() {
+            self.slots = (0..READER_SLOTS)
+                .map(|_| NameSlot {
+                    block: usize::MAX,
+                    text: String::new(),
+                    ends: [0; NAME_BLOCK],
+                })
+                .collect();
+        } else if self.generation != generation {
+            self.slots.iter_mut().for_each(|slot| slot.block = usize::MAX);
+        }
+        self.generation = generation;
+        let block = n as usize / NAME_BLOCK;
+        let first = block * NAME_BLOCK;
+        let slot = &mut self.slots[block % READER_SLOTS];
+        if slot.block != block {
+            slot.block = block;
+            slot.text.clear();
+            slot.ends = [0; NAME_BLOCK];
+            let end = (first + NAME_BLOCK).min(store.len());
+            if let Some(mut at) = store.block_start(first as u32) {
+                while (at.n as usize) < end && store.step(&mut at, &mut self.name, 0).is_some() {
+                    slot.text.push_str(&self.name);
+                    slot.ends[at.n as usize - 1 - first] = slot.text.len();
+                }
+            }
+        }
+        let i = n as usize - first;
+        let start = if i == 0 { 0 } else { slot.ends[i - 1] };
+        slot.text.get(start..slot.ends[i]).unwrap_or("")
+    }
+}
+
+/// A name's hash as [`Names::lookup`] keeps it (32 bits), widened for the table to read.
+fn spread(hash: u32) -> u64 {
+    (u64::from(hash) << 32) | u64::from(hash)
+}
+
+/// The names of an Index, with what interning a name needs.
+///
+/// Every name differs from the others in a saved Index. In memory a name inserted since the
+/// Index was loaded (or since [`Index::idle`]) may repeat an older one: deduplicating against
+/// every name needs a lookup over all of them, which costs more than the few repeated names do.
+/// Saving stores each name once again.
+#[derive(Default, Serialize, Deserialize)]
+struct Names {
+    store: NameStore,
+    /// The names below this number differ from each other; a later one may repeat one of them.
+    #[serde(skip)]
+    distinct: u32,
+    /// Hash and number by name, over the names from `distinct` on, which differ from each
+    /// other. Only inserting needs it: built by the first [`Names::intern`] after a load or an
+    /// [`Index::idle`], dropped by `idle`. The hash is kept so that growing the table decodes
+    /// no names.
+    #[serde(skip)]
+    lookup: Option<(RandomState, HashTable<(u32, u32)>)>,
+    /// Where a name met in `lookup` is decoded to compare it.
+    #[serde(skip)]
+    scratch: String,
 }
 
 impl Names {
-    #[inline]
-    fn get(&self, n: u32) -> &str {
-        &self.bytes[self.starts[n as usize] as usize..self.starts[n as usize + 1] as usize]
-    }
-
     fn len(&self) -> usize {
-        self.starts.len() - 1
+        self.store.len()
     }
 
-    /// The number of `name`, adding it if new.
+    /// The number of `name`, adding it if no name from `distinct` on is the same.
     fn intern(&mut self, name: &str) -> u32 {
-        let Names { starts, bytes, lookup } = self;
-        let get = |n: u32| &bytes[starts[n as usize] as usize..starts[n as usize + 1] as usize];
+        let Names {
+            store,
+            distinct,
+            lookup,
+            scratch,
+        } = self;
         let (state, table) = lookup.get_or_insert_with(|| {
             let state = RandomState::new();
-            let mut table = HashTable::with_capacity(starts.len() - 1);
-            for n in 0..starts.len() as u32 - 1 {
-                table.insert_unique(state.hash_one(get(n)), n, |&m| state.hash_one(get(m)));
-            }
+            let mut table = HashTable::with_capacity(store.len() - *distinct as usize);
+            store.for_each_in(*distinct..store.len, |n, name| {
+                let hash = state.hash_one(name) as u32;
+                table.insert_unique(spread(hash), (hash, n), |&(h, _)| spread(h));
+            });
             (state, table)
         });
-        let hash = state.hash_one(name);
-        match table.entry(hash, |&n| get(n) == name, |&m| state.hash_one(get(m))) {
-            hashbrown::hash_table::Entry::Occupied(e) => *e.get(),
+        let hash = state.hash_one(name) as u32;
+        let same = |&(h, n): &(u32, u32)| {
+            if h != hash {
+                return false;
+            }
+            scratch.clear();
+            store.push_to(n, scratch);
+            scratch.as_str() == name
+        };
+        match table.entry(spread(hash), same, |&(h, _)| spread(h)) {
+            hashbrown::hash_table::Entry::Occupied(e) => e.get().1,
             hashbrown::hash_table::Entry::Vacant(e) => {
-                let n = u32::try_from(starts.len() - 1).expect("more than 4 billion distinct names");
-                bytes.push_str(name);
-                starts.push(u32::try_from(bytes.len()).expect("Index name storage exceeds 4 GiB"));
-                e.insert(n);
+                let n = store.push(name);
+                e.insert((hash, n));
                 n
             }
         }
+    }
+
+    /// Drops the lookup. Built from `distinct` = 0 it covered every name, which then all differ.
+    fn drop_lookup(&mut self) {
+        if self.lookup.take().is_some() && self.distinct == 0 {
+            self.distinct = self.len() as u32;
+        }
+    }
+
+    /// For each name from `distinct` on, in order, the first number with the same text; names
+    /// below `distinct` are their own first. Empty, and no name is hashed, when there is no
+    /// later name.
+    fn first_numbers(&self) -> Vec<u32> {
+        let later = self.distinct..self.len() as u32;
+        if later.is_empty() {
+            return Vec::new();
+        }
+        // The later names are few (inserted since a load), so each is decoded where it is used.
+        let get = |n: u32| self.store.get(n);
+        let state = RandomState::new();
+        let hash = |n: u32| state.hash_one(&*get(n));
+        // One number per text among the later names: the first of them.
+        let mut table: HashTable<u32> = HashTable::with_capacity(later.len());
+        let mut first = Vec::with_capacity(later.len());
+        for n in later {
+            match table.entry(hash(n), |&m| get(m) == get(n), |&m| hash(m)) {
+                hashbrown::hash_table::Entry::Occupied(e) => first.push(*e.get()),
+                hashbrown::hash_table::Entry::Vacant(e) => {
+                    e.insert(n);
+                    first.push(n);
+                }
+            }
+        }
+        // An earlier name with the same text comes before them all.
+        self.store.for_each_in(0..self.distinct, |n, name| {
+            if let Some(m) = table.find_mut(state.hash_one(name), |&m| *get(m) == *name) {
+                *m = n;
+            }
+        });
+        for f in &mut first {
+            *f = *table
+                .find(hash(*f), |&m| get(m) == get(*f))
+                .expect("every later name is in the table");
+        }
+        first
+    }
+}
+
+/// Names as formats 7 and 8 stored them: every distinct name whole, one after another.
+#[derive(Serialize, Deserialize)]
+struct OldNames {
+    /// Where each name starts in `bytes`; one more entry than names.
+    starts: Vec<u32>,
+    bytes: String,
+}
+
+impl From<OldNames> for Names {
+    /// Front-codes the names in number order, so every Entry keeps its name number.
+    fn from(old: OldNames) -> Names {
+        let mut names = Names::default();
+        for w in old.starts.windows(2) {
+            names.store.push(old.bytes.get(w[0] as usize..w[1] as usize).unwrap_or(""));
+        }
+        names
     }
 }
 
@@ -754,9 +634,10 @@ pub struct Index {
     owners_stale: bool,
 }
 
-/// The format 7 layout: format 8 without Owners. Its columns move over as they are.
+/// The format 8 layout (v0.3.0-rc.1): format 9 with every name stored whole. Its columns move
+/// over as they are; the names are front-coded once, keeping their numbers.
 #[derive(Serialize, Deserialize)]
-struct IndexV7 {
+struct IndexV8 {
     parent: Vec<u32>,
     name: Vec<u32>,
     flags: Vec<u8>,
@@ -768,15 +649,15 @@ struct IndexV7 {
     dirs: Rank,
     child_first: Vec<u32>,
     child_count: Vec<u32>,
-    names: Names,
+    names: OldNames,
     volumes: Vec<Option<Volume>>,
     live: usize,
+    owner: SparseColumn,
+    owners: Vec<Owner>,
 }
 
-impl From<IndexV7> for Index {
-    fn from(old: IndexV7) -> Index {
-        let mut owner = SparseColumn::default();
-        (0..old.parent.len()).for_each(|_| owner.push(None));
+impl From<IndexV8> for Index {
+    fn from(old: IndexV8) -> Index {
         Index {
             parent: old.parent,
             name: old.name,
@@ -790,13 +671,57 @@ impl From<IndexV7> for Index {
             child_first: old.child_first,
             child_count: old.child_count,
             extra_children: HashMap::new(),
+            names: Names::from(old.names),
+            volumes: old.volumes,
+            live: old.live,
+            owner: old.owner,
+            owners: old.owners,
+            generation: 0,
+            owners_stale: false,
+        }
+    }
+}
+
+/// The format 7 layout: format 8 without Owners.
+#[derive(Serialize, Deserialize)]
+struct IndexV7 {
+    parent: Vec<u32>,
+    name: Vec<u32>,
+    flags: Vec<u8>,
+    logical: U64Column,
+    on_disk: SparseColumn,
+    modified: U64Column,
+    created: SparseColumn,
+    key: U64Column,
+    dirs: Rank,
+    child_first: Vec<u32>,
+    child_count: Vec<u32>,
+    names: OldNames,
+    volumes: Vec<Option<Volume>>,
+    live: usize,
+}
+
+impl From<IndexV7> for IndexV8 {
+    fn from(old: IndexV7) -> IndexV8 {
+        let mut owner = SparseColumn::default();
+        (0..old.parent.len()).for_each(|_| owner.push(None));
+        IndexV8 {
+            parent: old.parent,
+            name: old.name,
+            flags: old.flags,
+            logical: old.logical,
+            on_disk: old.on_disk,
+            modified: old.modified,
+            created: old.created,
+            key: old.key,
+            dirs: old.dirs,
+            child_first: old.child_first,
+            child_count: old.child_count,
             names: old.names,
             volumes: old.volumes,
             live: old.live,
             owner,
             owners: Vec::new(),
-            generation: 0,
-            owners_stale: true,
         }
     }
 }
@@ -928,9 +853,15 @@ impl Index {
         self.parent.len()
     }
 
-    /// Number of Entries currently in the Index.
+    /// Number of Entries currently in the Index, Location roots included.
     pub fn live_count(&self) -> usize {
         self.live
+    }
+
+    /// Number of Entries the user sees: every live Entry but the Location roots, which stand for
+    /// the Locations themselves. Browse lists this many with no Query, and a Sync reads this many.
+    pub fn entry_count(&self) -> usize {
+        self.live - self.volumes().filter(|(_, v)| self.is_live(v.root)).count()
     }
 
     pub fn add_volume(&mut self, mount: &Path, fs_type: &str, identity: &str, meta: EntryMeta, sync: SyncState) -> VolumeId {
@@ -1248,27 +1179,37 @@ impl Index {
     /// write lock for a frame or two, so it is done only after real growth (a first scan),
     /// not after a Catch-up that added a few Entries to a loaded Index.
     pub fn idle(&mut self) {
-        self.names.lookup = None;
+        self.names.drop_lookup();
         let grown = |len: usize, capacity: usize| capacity > len + len / 4;
         if grown(self.parent.len(), self.parent.capacity()) {
-            self.parent.shrink_to_fit();
-            self.name.shrink_to_fit();
-            self.flags.shrink_to_fit();
-            self.logical.shrink_to_fit();
-            self.on_disk.shrink_to_fit();
-            self.modified.shrink_to_fit();
-            self.created.shrink_to_fit();
-            self.key.shrink_to_fit();
-            self.owner.shrink_to_fit();
-            self.dirs.shrink_to_fit();
-            self.child_first.shrink_to_fit();
-            self.child_count.shrink_to_fit();
+            self.shrink_columns();
         }
-        if grown(self.names.bytes.len(), self.names.bytes.capacity()) {
-            self.names.starts.shrink_to_fit();
-            self.names.bytes.shrink_to_fit();
+        if grown(self.names.store.text.len(), self.names.store.text.capacity()) {
+            self.shrink_names();
         }
         self.extra_children.shrink_to_fit();
+    }
+
+    fn shrink_columns(&mut self) {
+        self.parent.shrink_to_fit();
+        self.name.shrink_to_fit();
+        self.flags.shrink_to_fit();
+        self.logical.shrink_to_fit();
+        self.on_disk.shrink_to_fit();
+        self.modified.shrink_to_fit();
+        self.created.shrink_to_fit();
+        self.key.shrink_to_fit();
+        self.owner.shrink_to_fit();
+        self.dirs.shrink_to_fit();
+        self.child_first.shrink_to_fit();
+        self.child_count.shrink_to_fit();
+    }
+
+    fn shrink_names(&mut self) {
+        let store = &mut self.names.store;
+        store.blocks.shrink_to_fit();
+        store.lengths.0.shrink_to_fit();
+        store.text.shrink_to_fit();
     }
 
     #[inline]
@@ -1286,21 +1227,36 @@ impl Index {
         self.flags[id.index()] & HARDLINK != 0
     }
 
+    /// An Entry's name. Names are stored front-coded (ADR-0017), so most are decoded into a new
+    /// `String`; to read the names of many Entries, use [`Index::name_in`] or
+    /// [`Index::push_name`], which allocate nothing per name.
     #[inline]
-    pub fn name(&self, id: EntryId) -> &str {
-        self.names.get(self.name[id.index()])
+    pub fn name(&self, id: EntryId) -> Cow<'_, str> {
+        self.names.store.get(self.name[id.index()])
+    }
+
+    /// An Entry's name, decoded through `reader`, which keeps what it decoded for the next call.
+    #[inline]
+    pub fn name_in<'r>(&self, id: EntryId, reader: &'r mut NameReader) -> &'r str {
+        reader.read(&self.names.store, self.generation, self.name[id.index()])
+    }
+
+    /// Appends an Entry's name to `out`.
+    #[inline]
+    pub fn push_name(&self, id: EntryId, out: &mut String) {
+        self.names.store.push_to(self.name[id.index()], out);
     }
 
     /// What to show for `id`: its name, except that the root of a Remote Location the user named
     /// shows that name in place of its address. The path of the Entry is unchanged.
-    pub fn display_name(&self, id: EntryId) -> &str {
+    pub fn display_name(&self, id: EntryId) -> Cow<'_, str> {
         if self.parent(id).is_none()
             && let Some(name) = self
                 .volume_with_root(id)
                 .and_then(|v| self.volume(v))
                 .and_then(|v| v.name.as_deref())
         {
-            return name;
+            return Cow::Borrowed(name);
         }
         self.name(id)
     }
@@ -1396,7 +1352,12 @@ impl Index {
     }
 
     pub fn child_named(&self, dir: EntryId, name: &str) -> Option<EntryId> {
-        self.children(dir).find(|&c| self.name(c) == name)
+        let mut child = String::new();
+        self.children(dir).find(|&c| {
+            child.clear();
+            self.push_name(c, &mut child);
+            child == name
+        })
     }
 
     /// Replaces the Owners of the Location (or folder) `root`: every Owner root beneath it is
@@ -1489,9 +1450,9 @@ impl Index {
             self.write_match_path(id, &mut path, &mut chain);
             return PathBuf::from(path);
         }
-        let mut path = PathBuf::from(self.name(current));
+        let mut path = PathBuf::from(&*self.name(current));
         for &component in chain.iter().rev().skip(1) {
-            path.push(self.name(component));
+            path.push(&*self.name(component));
         }
         path
     }
@@ -1508,12 +1469,16 @@ impl Index {
             current = parent;
         }
         let (root, rest) = chain.split_last().expect("chain holds at least the Entry");
-        out.extend(self.name(*root).chars().map(|c| if c == '\\' { '/' } else { c }));
+        self.push_name(*root, out);
+        // A Windows root such as `C:\` is written with `/` too.
+        while let Some(at) = out.find('\\') {
+            out.replace_range(at..at + 1, "/");
+        }
         for &component in rest.iter().rev() {
             if !out.ends_with('/') {
                 out.push('/');
             }
-            out.push_str(self.name(component));
+            self.push_name(component, out);
         }
     }
 
@@ -1547,13 +1512,13 @@ impl Index {
                 out.volumes.push(None);
                 continue;
             };
-            let root = out.push(NO_PARENT, self.name(volume.root), self.meta(volume.root));
+            let root = out.push(NO_PARENT, &self.name(volume.root), self.meta(volume.root));
             carry(volume.root, root, &mut roots);
             out.volumes.push(Some(Volume { root, ..volume.clone() }));
             let mut stack = vec![(volume.root, root)];
             while let Some((old, new)) = stack.pop() {
                 for child in self.children(old) {
-                    let copy = out.insert(new, self.name(child), self.meta(child));
+                    let copy = out.insert(new, &self.name(child), self.meta(child));
                     carry(child, copy, &mut roots);
                     if self.is_dir(child) {
                         stack.push((child, copy));
@@ -1578,11 +1543,14 @@ impl Index {
     }
 
     /// The live Entries in the order a compacted copy would number them, and the volumes with
-    /// their roots renumbered: everything [`SaveView`] needs, at 8 bytes per Entry rather than a
-    /// second Index.
+    /// their roots renumbered: everything [`SaveView`] needs, at 4 bytes per Entry and 8 per
+    /// folder rather than a second Index.
     fn save_view(&self) -> SaveView<'_> {
         let mut order: Vec<u32> = Vec::with_capacity(self.live);
-        let mut new_id = vec![NO_PARENT; self.capacity()];
+        // The walk numbers a folder's children one after another when it pops the folder, so a
+        // child's new parent and a folder's first child are known per folder, not per Entry.
+        let mut folder_id = vec![NO_PARENT; self.folder_slots()];
+        let mut first_child = vec![0; self.folder_slots()];
         let mut volumes = Vec::with_capacity(self.volumes.len());
         for volume in self.volumes.iter() {
             let Some(volume) = volume else {
@@ -1591,25 +1559,32 @@ impl Index {
             };
             let root = EntryId(order.len() as u32);
             let mut number = |old: EntryId, order: &mut Vec<u32>| {
-                new_id[old.index()] = order.len() as u32;
+                if let Some(slot) = self.folder_slot(old) {
+                    folder_id[slot] = order.len() as u32;
+                }
                 order.push(old.0);
             };
             number(volume.root, &mut order);
             volumes.push(Some(Volume { root, ..volume.clone() }));
             let mut stack = vec![volume.root];
             while let Some(old) = stack.pop() {
+                let first = order.len() as u32;
                 for child in self.children(old) {
                     number(child, &mut order);
                     if self.is_dir(child) {
                         stack.push(child);
                     }
                 }
+                if order.len() as u32 > first {
+                    first_child[self.dirs.rank(old.index())] = first;
+                }
             }
         }
         SaveView {
             index: self,
             order,
-            new_id,
+            folder_id,
+            first_child,
             volumes,
         }
     }
@@ -1648,7 +1623,8 @@ impl Index {
         let version = u32::from_le_bytes(version);
         let mut index: Index = match version {
             FORMAT_VERSION => bincode::deserialize_from(input),
-            7 => bincode::deserialize_from::<_, IndexV7>(input).map(Index::from),
+            8 => bincode::deserialize_from::<_, IndexV8>(input).map(Index::from),
+            7 => bincode::deserialize_from::<_, IndexV7>(input).map(|v7| Index::from(IndexV8::from(v7))),
             6 => bincode::deserialize_from::<_, IndexV6>(input).map(Index::from),
             5 => bincode::deserialize_from::<_, IndexV5>(input).map(|v5| Index::from(IndexV6::from(v5))),
             // Older layouts are not migrated: the Index is cheap to rebuild by a scan.
@@ -1667,6 +1643,11 @@ impl Index {
         }
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         index.owners_stale = version < 8;
+        // A saved Index stores each name once; read by doubling, the columns hold spare room.
+        index.names.lookup = None;
+        index.names.distinct = index.names.len() as u32;
+        index.shrink_columns();
+        index.shrink_names();
         index.touch();
         Ok(index)
     }
@@ -1708,8 +1689,10 @@ struct SaveView<'a> {
     index: &'a Index,
     /// Old ids, in new id order.
     order: Vec<u32>,
-    /// New id by old id; `NO_PARENT` for Entries not saved.
-    new_id: Vec<u32>,
+    /// The new id of each folder by its slot; `NO_PARENT` for folders not saved.
+    folder_id: Vec<u32>,
+    /// The new id of each folder's first child by its slot; 0 for none, as a compacted copy has.
+    first_child: Vec<u32>,
     volumes: Vec<Option<Volume>>,
 }
 
@@ -1721,33 +1704,32 @@ impl Serialize for SaveView<'_> {
         let folders = rows.clone().filter(|&o| ix.dirs.contains(o));
         let parent = rows.clone().map(|o| match ix.parent[o] {
             NO_PARENT => NO_PARENT,
-            p => self.new_id[p as usize],
+            p => self.folder_id[ix.dirs.rank(p as usize)],
         });
 
-        // Names are numbered in order of first use, as inserting them one by one would.
+        // Names are numbered in order of first use, as inserting them one by one would; a name
+        // repeated since the load is the same name.
+        let first = ix.names.first_numbers();
+        let distinct = ix.names.distinct;
+        let name_of = |o: usize| match ix.name[o] {
+            old if old < distinct => old,
+            old => first[(old - distinct) as usize],
+        };
         let mut new_name = vec![u32::MAX; ix.names.len()];
         let mut name_order: Vec<u32> = Vec::new();
         for o in rows.clone() {
-            let old = ix.name[o];
+            let old = name_of(o);
             if new_name[old as usize] == u32::MAX {
                 new_name[old as usize] = name_order.len() as u32;
                 name_order.push(old);
             }
         }
-        let name = rows.clone().map(|o| new_name[ix.name[o] as usize]);
-        let name_starts = std::iter::once(0u32).chain(name_order.iter().scan(0u32, |end, &old| {
-            *end += ix.names.get(old).len() as u32;
-            Some(*end)
-        }));
-        let name_bytes: usize = name_order.iter().map(|&old| ix.names.get(old).len()).sum();
-        let names = name_order.iter().flat_map(|&old| ix.names.get(old).bytes());
+        let name = rows.clone().map(|o| new_name[name_of(o) as usize]);
 
         let mut dirs = Rank::default();
         rows.clone().for_each(|o| dirs.push(ix.dirs.contains(o)));
         // Children were numbered consecutively, from the first one met.
-        let child_first = folders
-            .clone()
-            .map(|o| ix.children(EntryId(o as u32)).next().map_or(0, |c| self.new_id[c.index()]));
+        let child_first = folders.clone().map(|o| self.first_child[ix.dirs.rank(o)]);
         let child_count = folders.clone().map(|o| ix.children(EntryId(o as u32)).count() as u32);
 
         // Owners are numbered in order of first use too; unreferenced ones are dropped.
@@ -1780,9 +1762,9 @@ impl Serialize for SaveView<'_> {
         s.serialize_field(
             "names",
             &NamesView {
-                starts: Seq::new(name_order.len() + 1, name_starts),
-                // A String serialises as its length and bytes, as a sequence of bytes does.
-                bytes: Seq::new(name_bytes, names),
+                store: &ix.names.store,
+                generation: ix.generation,
+                order: &name_order,
             },
         )?;
         s.serialize_field("volumes", &self.volumes)?;
@@ -1793,11 +1775,62 @@ impl Serialize for SaveView<'_> {
     }
 }
 
-/// Serialises as a [`Names`] would.
-#[derive(Serialize)]
-struct NamesView<S, B> {
-    starts: S,
-    bytes: B,
+/// Serialises as the [`Names`] of a compacted copy would: the names `order` (old numbers, in
+/// new number order), front-coded afresh. Their lengths are coded first, about two bytes a
+/// name; their text is decoded again while it is written, so no second copy of it is made.
+struct NamesView<'a> {
+    store: &'a NameStore,
+    generation: u64,
+    order: &'a [u32],
+}
+
+impl Serialize for NamesView<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut reader = NameReader::default();
+        let mut last = String::new();
+        let (mut blocks, mut lengths, mut text) = (Vec::new(), Vec::new(), 0);
+        for (n, &old) in self.order.iter().enumerate() {
+            let name = reader.read(self.store, self.generation, old);
+            let shared = shared_len(n as u32, &last, name);
+            push_lengths(n as u32, shared, name.len(), text, &mut blocks, &mut lengths);
+            text += name.len() - shared;
+            last.clear();
+            last.push_str(name);
+        }
+        let mut s = serializer.serialize_struct("NameStore", 4)?;
+        s.serialize_field("len", &(self.order.len() as u32))?;
+        s.serialize_field("blocks", &blocks)?;
+        s.serialize_field("lengths", &Bytes(lengths))?;
+        s.serialize_field("text", &NameText { view: self, len: text })?;
+        s.end()
+    }
+}
+
+/// The text of a [`NamesView`]: a `String` serialises as its length and bytes, as a sequence of
+/// bytes does.
+struct NameText<'a> {
+    view: &'a NamesView<'a>,
+    len: usize,
+}
+
+impl Serialize for NameText<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let NamesView { store, generation, order } = *self.view;
+        let mut seq = serializer.serialize_seq(Some(self.len))?;
+        let mut reader = NameReader::default();
+        let mut last = String::new();
+        for (n, &old) in order.iter().enumerate() {
+            let name = reader.read(store, generation, old);
+            for byte in name[shared_len(n as u32, &last, name)..].bytes() {
+                seq.serialize_element(&byte)?;
+            }
+            last.clear();
+            last.push_str(name);
+        }
+        seq.end()
+    }
 }
 
 #[cfg(test)]
@@ -1882,7 +1915,7 @@ mod tests {
             old.parent.push(index.parent(id).map_or(NO_PARENT, |p| p.0));
             old.name_start.push(old.names.len() as u32);
             old.name_len.push(index.name(id).len() as u16);
-            old.names.push_str(index.name(id));
+            old.names.push_str(&index.name(id));
             old.flags.push(index.flags[i]);
             match index.folder_slot(id) {
                 Some(slot) => {
@@ -2016,7 +2049,7 @@ mod tests {
     }
 
     fn sorted_names(index: &Index, dir: EntryId) -> Vec<String> {
-        let mut names: Vec<String> = index.children(dir).map(|c| index.name(c).to_owned()).collect();
+        let mut names: Vec<String> = index.children(dir).map(|c| index.name(c).into_owned()).collect();
         names.sort();
         names
     }
@@ -2049,6 +2082,7 @@ mod tests {
         index.remove_children(a, &[x, index.child_named(a, "big").unwrap()]);
         assert_eq!(sorted_names(&index, a), ["back", "y"]);
         assert_eq!(index.live_count(), 7);
+        assert_eq!(index.entry_count(), 5);
         // Removing a folder removes what is beneath it, run and aside alike.
         index.remove(a);
         assert_eq!(sorted_names(&index, root), ["b"]);
@@ -2125,8 +2159,9 @@ mod tests {
         assert_eq!(index.names.len(), 5, "/v, a, b, only-here, same.txt");
         index.idle();
         assert!(index.names.lookup.is_none());
+        // A name inserted after idle() is stored again until the save, which stores it once.
         index.insert(a, "b", meta(false, 5));
-        assert_eq!(index.names.len(), 5, "an interned name is found again after idle()");
+        assert_eq!(index.names.len(), 6, "/v, a, b, only-here, same.txt, b");
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("index.bin");
@@ -2135,6 +2170,54 @@ mod tests {
         assert_eq!(back.names.len(), 4, "the removed Entry's name is not saved");
         assert_eq!(back.live_count(), 6);
         assert_eq!(sorted_names(&back, back.find_path(Path::new("/v/a")).unwrap()), ["b", "same.txt"]);
+    }
+
+    #[test]
+    fn names_inserted_after_a_load_are_saved_once_as_a_compacted_copy_holds_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.bin");
+        churned().save(&path).unwrap();
+        let mut index = Index::load(&path).unwrap();
+        let a = index.find_path(Path::new("/v/a")).unwrap();
+        let b = index.find_path(Path::new("/v/b")).unwrap();
+        // Names the loaded Index holds, and one new name twice.
+        index.insert(b, "big", meta(false, 9));
+        index.insert(a, "new", meta(false, 10));
+        let moved = index.insert(b, "new", meta(true, 11));
+        index.rename(moved, b, "a");
+        index.idle();
+        index.insert(moved, "new", meta(false, 12));
+        assert_eq!(
+            bincode::serialize(&index.save_view()).unwrap(),
+            bincode::serialize(&index.compacted()).unwrap()
+        );
+        index.save(&path).unwrap();
+        let back = Index::load(&path).unwrap();
+        assert_eq!(back.names.len(), 8, "/v, a, b, big, renamed, file, /w, new");
+        assert_eq!(sorted_names(&back, back.find_path(Path::new("/v/b")).unwrap()), ["a", "big"]);
+    }
+
+    #[test]
+    fn a_loaded_index_holds_no_spare_capacity() {
+        let mut index = Index::new();
+        let v = index.add_volume(Path::new("/v"), "ext4", "uuid", meta(true, 0), SyncState::Walk);
+        let root = index.volume(v).unwrap().root;
+        // More than serde reserves up front (1 MiB of a column), so a column would grow.
+        for n in 0..150_000 {
+            let dir = index.insert(root, &format!("d{n}"), meta(true, 0));
+            index.insert(dir, &format!("f{n}"), meta(false, n));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.bin");
+        index.save(&path).unwrap();
+        let back = Index::load(&path).unwrap();
+        assert_eq!(back.parent.capacity(), back.parent.len());
+        assert_eq!(back.name.capacity(), back.name.len());
+        assert_eq!(back.child_first.capacity(), back.child_first.len());
+        let store = &back.names.store;
+        assert_eq!(store.text.capacity(), store.text.len());
+        assert_eq!(store.blocks.capacity(), store.blocks.len());
+        assert_eq!(store.lengths.0.capacity(), store.lengths.0.len());
     }
 
     fn owner(kind: OwnerKind, name: &str) -> Owner {
@@ -2202,11 +2285,7 @@ mod tests {
             dirs: index.dirs.clone(),
             child_first: index.child_first.clone(),
             child_count: index.child_count.clone(),
-            names: Names {
-                starts: index.names.starts.clone(),
-                bytes: index.names.bytes.clone(),
-                lookup: None,
-            },
+            names: old_names(&index),
             volumes: index.volumes.clone(),
             live: index.live,
         };
@@ -2217,5 +2296,136 @@ mod tests {
             bincode::serialize(&loaded.save_view()).unwrap(),
             bincode::serialize(&index.save_view()).unwrap()
         );
+    }
+
+    /// `index`'s names stored whole, as formats 7 and 8 stored them.
+    fn old_names(index: &Index) -> OldNames {
+        let mut old = OldNames {
+            starts: vec![0],
+            bytes: String::new(),
+        };
+        index.names.store.for_each_in(0..index.names.store.len, |_, name| {
+            old.bytes.push_str(name);
+            old.starts.push(old.bytes.len() as u32);
+        });
+        old
+    }
+
+    /// Names front-coding has to get right: runs with shared prefixes across several blocks,
+    /// prefixes that end inside a character, unicode, an empty name, and names whose lengths
+    /// take more than one byte.
+    fn awkward_names() -> Vec<String> {
+        let long = "x".repeat(20_000);
+        let mut names: Vec<String> = (0..40).map(|i| format!("IMG_2024{i:04}.jpg")).collect();
+        names.extend([
+            "é-accent".to_owned(),
+            "è-accent".to_owned(),
+            "日本語のファイル.txt".to_owned(),
+            "日本語のフォルダ".to_owned(),
+            String::new(),
+            "unrelated".to_owned(),
+            "🦀 crab".to_owned(),
+            "🦀 crab 2".to_owned(),
+            format!("{long}-a"),
+            format!("{long}-b"),
+            "z".repeat(200),
+            "q".to_owned(),
+        ]);
+        names
+    }
+
+    /// Reads every name of `ids` back each way, last first, so most reads start a block afresh.
+    fn assert_names(index: &Index, ids: &[EntryId], names: &[String]) {
+        let mut reader = NameReader::default();
+        for (&id, name) in ids.iter().zip(names).rev() {
+            assert_eq!(index.name(id), name.as_str());
+            assert_eq!(index.name_in(id, &mut reader), name.as_str());
+            let mut out = String::from("before/");
+            index.push_name(id, &mut out);
+            assert_eq!(out, format!("before/{name}"));
+        }
+    }
+
+    #[test]
+    fn front_coded_names_read_back_every_way_and_survive_a_save() {
+        let names = awkward_names();
+        let mut index = Index::new();
+        let v = index.add_volume(Path::new("/v"), "ext4", "uuid", meta(true, 0), SyncState::Walk);
+        let root = index.volume(v).unwrap().root;
+        let ids: Vec<EntryId> = names.iter().map(|n| index.insert(root, n, meta(false, 1))).collect();
+        assert_names(&index, &ids, &names);
+        assert_eq!(index.names.len(), names.len() + 1);
+        let whole: usize = names.iter().map(String::len).sum();
+        assert!(index.names.store.text.len() + 19_000 < whole, "shared prefixes are stored once");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.bin");
+        index.save(&path).unwrap();
+        let mut back = Index::load(&path).unwrap();
+        let root = back.find_path(Path::new("/v")).unwrap();
+        let ids: Vec<EntryId> = names.iter().map(|n| back.child_named(root, n).unwrap()).collect();
+        assert_names(&back, &ids, &names);
+
+        // Names added after a load continue the last block, coded against a name read back.
+        let mut more = vec![String::from("IMG_20240040.jpg"), "IMG_20240003.jpg".into(), "日本語".into()];
+        let before = back.names.len();
+        let more_ids: Vec<EntryId> = more.iter().map(|n| back.insert(root, n, meta(false, 2))).collect();
+        // A name the load read is stored again until the save, which stores each name once.
+        assert_eq!(back.names.len(), before + 3);
+        assert_names(&back, &more_ids, &more);
+        let mut all = names;
+        all.append(&mut more);
+        let all_ids: Vec<EntryId> = ids.into_iter().chain(more_ids).collect();
+        assert_names(&back, &all_ids, &all);
+        assert_eq!(
+            bincode::serialize(&back.save_view()).unwrap(),
+            bincode::serialize(&back.compacted()).unwrap()
+        );
+
+        // A match path appends each name in place.
+        let mut out = String::new();
+        back.write_match_path(all_ids[41], &mut out, &mut Vec::new());
+        assert_eq!(out, "/v/è-accent");
+    }
+
+    #[test]
+    fn a_format_8_index_loads_with_its_names_front_coded() {
+        let mut index = churned();
+        let root = index.find_path(Path::new("/v")).unwrap();
+        for name in awkward_names() {
+            index.insert(root, &name, meta(false, 9));
+        }
+        let index = index.compacted();
+        let v8 = IndexV8 {
+            parent: index.parent.clone(),
+            name: index.name.clone(),
+            flags: index.flags.clone(),
+            logical: index.logical.clone(),
+            on_disk: index.on_disk.clone(),
+            modified: index.modified.clone(),
+            created: index.created.clone(),
+            key: index.key.clone(),
+            dirs: index.dirs.clone(),
+            child_first: index.child_first.clone(),
+            child_count: index.child_count.clone(),
+            names: old_names(&index),
+            volumes: index.volumes.clone(),
+            live: index.live,
+            owner: index.owner.clone(),
+            owners: index.owners.clone(),
+        };
+        let loaded = load_bytes(8, bincode::serialize(&v8).unwrap());
+        assert!(!loaded.owners_stale());
+        assert_eq!(loaded.names.len(), index.names.len());
+        for i in 0..index.capacity() {
+            let id = EntryId(i as u32);
+            assert_eq!(loaded.name(id), index.name(id));
+        }
+        assert_eq!(
+            bincode::serialize(&loaded.save_view()).unwrap(),
+            bincode::serialize(&index.save_view()).unwrap()
+        );
+        let file = loaded.find_path(Path::new("/v/a/renamed/file")).unwrap();
+        assert_eq!(loaded.entry_owner(file).map(|o| o.name.as_str()), Some("c"));
     }
 }

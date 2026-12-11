@@ -2,7 +2,7 @@
 //! `cleanup.toml`, finding Cleanables from the Index, checking them again on disk and removing
 //! them (ADR-0008).
 
-use crate::trash::volume_blocker;
+use crate::volume_blocker;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use ve_core::category::extension;
-use ve_core::{Candidate, CategoryMap, EntryId, Index, Query, QueryContext, Totals};
+use ve_core::{Candidate, CategoryMap, EntryId, Index, NameReader, Query, QueryContext, Totals};
 use ve_scan::VolumeInfo;
 
 /// What a `CACHEDIR.TAG` must start with (https://bford.info/cachedir/).
@@ -337,6 +337,9 @@ pub fn find(
     let needs_path = rules.iter().any(|r| r.query.needs_path());
     let needs_children = rules.iter().any(|r| r.query.needs_children());
     let (mut path, mut chain) = (String::new(), Vec::new());
+    // Names are read without an allocation per Entry; a folder's children's names go one after
+    // another into `child_names`, each ending where `ends` says.
+    let (mut names, mut child_names, mut ends) = (NameReader::default(), String::new(), Vec::new());
     let mut found: Vec<(Arc<Rule>, EntryId)> = Vec::new();
     // ponytail: every rule's Query runs on every Entry; index them by name if a 10M-Entry Index makes it slow.
     for (n, id) in (0..index.capacity() as u32)
@@ -354,18 +357,32 @@ pub fn find(
         if needs_path {
             index.write_match_path(id, &mut path, &mut chain);
         }
+        let children = if needs_children && is_dir {
+            child_names.clear();
+            ends.clear();
+            for child in index.children(id) {
+                index.push_name(child, &mut child_names);
+                ends.push(child_names.len());
+            }
+            let mut start = 0;
+            ends.iter()
+                .map(|&end| {
+                    let name = &child_names[start..end];
+                    start = end;
+                    name
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let candidate = Candidate {
-            name: index.name(id),
+            name: index.name_in(id, &mut names),
             path: needs_path.then_some(path.as_str()),
             is_dir,
             logical: index.logical(id),
             modified: index.modified(id),
             depth: 0,
-            children: if needs_children && is_dir {
-                index.children(id).map(|c| index.name(c)).collect()
-            } else {
-                Vec::new()
-            },
+            children,
             ..Candidate::default()
         };
         for rule in rules {
@@ -448,13 +465,14 @@ pub fn find(
 fn subtree_sizes(index: &Index, id: EntryId) -> (u64, Vec<(String, Totals)>) {
     let (mut total, mut by_ext) = (0, HashMap::<String, Totals>::new());
     let mut stack = vec![id];
+    let mut names = NameReader::default();
     while let Some(current) = stack.pop() {
         let on_disk = index.on_disk(current);
         total += on_disk;
         if index.is_dir(current) {
             stack.extend(index.children(current));
         } else {
-            let ext = extension(index.name(current)).unwrap_or("");
+            let ext = extension(index.name_in(current, &mut names)).unwrap_or("");
             let totals = match by_ext.get_mut(ext) {
                 Some(t) => t,
                 None => by_ext.entry(ext.to_ascii_lowercase()).or_default(),
@@ -1076,7 +1094,10 @@ mod tests {
             },
         );
         index.insert(parent, ".X11-unix", dir());
-        let found = find(&index, &[], &builtin(OS).rules, &AtomicBool::new(false), &|_, _, _| {});
+        // This platform's rules: on Windows `{cache}` holds `{temp}`, so the Linux cache rule would
+        // take the whole temp folder.
+        let rules = builtin(std::env::consts::OS).rules;
+        let found = find(&index, &[], &rules, &AtomicBool::new(false), &|_, _, _| {});
         let names: Vec<_> = found.iter().map(|c| c.path.file_name().unwrap().to_str().unwrap()).collect();
         assert_eq!(names.len(), 2, "{names:?}");
         let get = |id| found.iter().find(|c| c.path == index.path(id)).unwrap();

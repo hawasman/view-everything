@@ -97,7 +97,7 @@ mod tests {
         assert!(scoped.flat.contains(&b) && scoped.flat.contains(&x) && !scoped.flat.contains(&outside));
         // Refined around the scope: only `x.rs` matches, so the Treemap draws its folder.
         let refined = view(&text);
-        assert_eq!((refined.flat.clone(), refined.focus), (vec![x], Focus::Folder(b)));
+        assert_eq!((refined.flat.to_vec(), refined.focus), (vec![x], Focus::Folder(b)));
     }
 
     #[test]

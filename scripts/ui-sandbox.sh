@@ -8,6 +8,7 @@
 #   scripts/ui-sandbox.sh key   NAME KEYS...           xdotool key, e.g. ctrl+f Escape
 #   scripts/ui-sandbox.sh type  NAME TEXT              type literal text
 #   scripts/ui-sandbox.sh xdo   NAME ARGS...           any other xdotool command
+#   scripts/ui-sandbox.sh ui    NAME COMMAND [ARGS]... `ve ui` against the sandbox's app, e.g. open browse, status
 #   scripts/ui-sandbox.sh shot  NAME FILE.png          full-desktop screenshot (pixels = click coordinates)
 #   scripts/ui-sandbox.sh stop  NAME                   stop the sandbox and delete its data
 #   scripts/ui-sandbox.sh list                         list running sandboxes
@@ -15,7 +16,8 @@
 # Each sandbox has its own D-Bus session, KWin (--virtual), Xwayland display and XDG data
 # folders, so several can run at once and none shares the user's Index. A fresh data folder
 # means the app builds a new Index on start. VE_BIN overrides the binary
-# (default: target/release/view-everything, falling back to target/debug).
+# (default: target/release/view-everything, falling back to target/debug); VE_CLI overrides `ve`
+# for `ui` (default: target/release/ve, falling back to target/debug).
 #
 # Each sandbox runs in its own systemd scope (ve-ui-sandbox-NAME.scope) with a memory cap, so a
 # runaway sandbox is throttled, then killed whole, instead of the kernel killing the user's apps.
@@ -204,6 +206,18 @@ shot() {
     echo "$out"
 }
 
+# `ve ui` against the sandbox's app: its own engine socket, never the user's running copy.
+ui() {
+    local d; d=$(dir_of "$1"); shift
+    local ve=${VE_CLI:-}
+    if [[ -z $ve ]]; then
+        ve=$ROOT/target/release/ve
+        [[ -x $ve ]] || ve=$ROOT/target/debug/ve
+    fi
+    [[ -x $ve ]] || die "no ve at $ve; run cargo build -p ve-cli or set VE_CLI"
+    VE_SOCKET=$d/run/engine.sock "$ve" ui "$@"
+}
+
 cmd=${1:-}; shift || true
 case $cmd in
     start) start "$@" ;;
@@ -217,6 +231,7 @@ case $cmd in
     key) (($# >= 2)) || die "usage: key NAME KEYS..."; n=$1; shift; xdo "$n" key "$@" ;;
     type) (($# == 2)) || die "usage: type NAME TEXT"; xdo "$1" type --delay 20 -- "$2" ;;
     xdo) (($# >= 2)) || die "usage: xdo NAME ARGS..."; xdo "$@" ;;
+    ui) (($# >= 2)) || die "usage: ui NAME COMMAND [ARGS]..."; ui "$@" ;;
     list) for d in "$BASE"/*/; do [[ -f $d/pid ]] && kill -0 "$(<"$d/pid")" 2>/dev/null && basename "$d"; done 2>/dev/null || true ;;
-    *) sed -n '2,21p' "$0"; exit 2 ;;
+    *) sed -n '2,23p' "$0"; exit 2 ;;
 esac

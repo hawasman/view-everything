@@ -85,6 +85,7 @@ fn read_changes(handle: &File, journal: &Journal, start: i64, progress: &Progres
     let mut next = start;
     let mut buf = vec![0u8; JOURNAL_BUFFER];
     while next < journal.next_usn {
+        progress.wait_while_paused();
         if progress.cancelled() {
             return Err(crate::cancelled_error());
         }
@@ -220,7 +221,7 @@ fn apply(index: &mut Index, map: &mut HashMap<u64, Vec<EntryId>>, number: u64, r
     let mut wanted: Vec<(EntryId, &str)> = record.names.iter().zip(&parents).map(|(n, &p)| (p, n.name.as_str())).collect();
     let mut stale = Vec::new();
     for id in existing.drain(..) {
-        let here = (index.parent(id), index.name(id).to_owned());
+        let here = (index.parent(id), index.name(id).into_owned());
         match wanted.iter().position(|&(p, n)| Some(p) == here.0 && n == here.1) {
             Some(pos) => {
                 wanted.swap_remove(pos);

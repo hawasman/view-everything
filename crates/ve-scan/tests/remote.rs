@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use ve_core::{Filter, Index, Remote};
-use ve_scan::{Progress, SharedIndex, remote};
+use ve_scan::{Progress, SharedIndex, remote, ssh};
 
 /// Tests that write a shell script and then run it hold this for their whole run. Otherwise a
 /// fork for another test's `ssh` can inherit the still-open write handle of a script being
@@ -37,7 +37,7 @@ fn add(index: &SharedIndex, path: &str) -> ve_core::VolumeId {
 }
 
 fn names(index: &Index, dir: ve_core::EntryId) -> Vec<String> {
-    let mut v: Vec<_> = index.children(dir).map(|c| index.name(c).to_owned()).collect();
+    let mut v: Vec<_> = index.children(dir).map(|c| index.name(c).into_owned()).collect();
     v.sort();
     v
 }
@@ -51,7 +51,7 @@ fn captured_find_output_is_indexed_with_hard_links_counted_once() {
     let index = SharedIndex::new(Index::new());
     let id = add(&index, "/data");
     let progress = Progress::default();
-    remote::sync_with(ssh.to_str().unwrap(), &index, id, &progress).unwrap();
+    ssh::sync_with(ssh.to_str().unwrap(), &index, id, &progress).unwrap();
 
     let index = index.read();
     let root = index.volume(id).unwrap().root;
@@ -86,7 +86,7 @@ fn a_real_find_is_indexed_and_a_refresh_applies_differences() {
     let ssh = ssh.to_str().unwrap();
     let index = SharedIndex::new(Index::new());
     let id = add(&index, tree.to_str().unwrap());
-    remote::sync_with(ssh, &index, id, &Progress::default()).unwrap();
+    ssh::sync_with(ssh, &index, id, &Progress::default()).unwrap();
     let (keep, root) = {
         let index = index.read();
         let root = index.volume(id).unwrap().root;
@@ -99,7 +99,7 @@ fn a_real_find_is_indexed_and_a_refresh_applies_differences() {
     fs::remove_file(tree.join("gone.txt")).unwrap();
     fs::remove_dir_all(tree.join("a/b")).unwrap();
     fs::write(tree.join("new.txt"), "n").unwrap();
-    remote::sync_with(ssh, &index, id, &Progress::default()).unwrap();
+    ssh::sync_with(ssh, &index, id, &Progress::default()).unwrap();
     let index = index.read();
     assert_eq!(names(&index, root), ["a", "keep.txt", "new.txt"]);
     assert_eq!(names(&index, index.child_named(root, "a").unwrap()), ["odd 'name\".txt"]);
@@ -116,7 +116,7 @@ fn failures_are_reported_and_leave_the_index_alone() {
     let id = add(&index, "/data");
     let fail = |body: &str| {
         let ssh = script(dir.path(), "ssh-fail", body);
-        remote::sync_with(ssh.to_str().unwrap(), &index, id, &Progress::default())
+        ssh::sync_with(ssh.to_str().unwrap(), &index, id, &Progress::default())
             .unwrap_err()
             .to_string()
     };
@@ -124,7 +124,7 @@ fn failures_are_reported_and_leave_the_index_alone() {
     // No GNU find, and the server then has no SFTP either: the fallback's failure is reported.
     assert!(fail("echo \"find: unknown predicate \\`-printf'\" >&2; exit 1").contains("SFTP on me@box failed"));
     assert!(
-        remote::sync_with("/nonexistent/ssh", &index, id, &Progress::default())
+        ssh::sync_with("/nonexistent/ssh", &index, id, &Progress::default())
             .unwrap_err()
             .to_string()
             .contains("not found")
@@ -142,11 +142,11 @@ fn a_check_logs_in_and_enters_the_folder_without_indexing() {
         Remote::Ssh(r) => r,
         _ => unreachable!(),
     };
-    remote::check_with(ssh, &remote(dir.path().to_str().unwrap())).unwrap();
+    ssh::check_with(ssh, &remote(dir.path().to_str().unwrap())).unwrap();
     let file = dir.path().join("plain.txt");
     fs::write(&file, "x").unwrap();
     for missing in [dir.path().join("nope"), file] {
-        let err = remote::check_with(ssh, &remote(missing.to_str().unwrap())).unwrap_err();
+        let err = ssh::check_with(ssh, &remote(missing.to_str().unwrap())).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
         assert!(err.to_string().contains("is not a folder on me@box"), "{err}");
     }
@@ -155,7 +155,7 @@ fn a_check_logs_in_and_enters_the_folder_without_indexing() {
         "ssh-refused",
         "echo 'me@box: Permission denied (publickey).' >&2; exit 255",
     );
-    let err = remote::check_with(refused.to_str().unwrap(), &remote("/")).unwrap_err();
+    let err = ssh::check_with(refused.to_str().unwrap(), &remote("/")).unwrap_err();
     assert!(err.to_string().contains("key or ssh-agent"), "{err}");
 }
 
@@ -175,14 +175,14 @@ fn df_over_the_same_ssh_gives_the_remote_a_capacity_and_a_failing_df_clears_it()
     let index = SharedIndex::new(Index::new());
     let id = add(&index, tree.to_str().unwrap());
     assert!(index.read().volume(id).unwrap().capacity.is_none());
-    remote::sync_with(ssh.to_str().unwrap(), &index, id, &Progress::default()).unwrap();
+    ssh::sync_with(ssh.to_str().unwrap(), &index, id, &Progress::default()).unwrap();
     let c = index.read().volume(id).unwrap().capacity.expect("df ran");
     // The same filesystem a local statvfs measures.
     let local = ve_scan::capacity(&tree).unwrap();
     assert_eq!(c.total, local.total);
     assert!(c.free <= c.total);
     // df failing leaves the listing in place and the lane without capacity.
-    remote::sync_with(no_df.to_str().unwrap(), &index, id, &Progress::default()).unwrap();
+    ssh::sync_with(no_df.to_str().unwrap(), &index, id, &Progress::default()).unwrap();
     let index = index.read();
     assert!(index.volume(id).unwrap().capacity.is_none());
     assert_eq!(index.live_count(), 2);
@@ -200,7 +200,7 @@ fn a_root_that_is_a_symlink_is_listed_through() {
     let ssh = script(dir.path(), "ssh", LOCAL);
     let index = SharedIndex::new(Index::new());
     let id = add(&index, link.to_str().unwrap());
-    remote::sync_with(ssh.to_str().unwrap(), &index, id, &Progress::default()).unwrap();
+    ssh::sync_with(ssh.to_str().unwrap(), &index, id, &Progress::default()).unwrap();
     let index = index.read();
     assert_eq!(names(&index, index.volume(id).unwrap().root), ["a.txt"]);
 }
@@ -246,7 +246,7 @@ fn a_flood_of_stderr_does_not_hang_the_sync() {
     let ssh = script(dir.path(), "ssh", "head -c 300000 /dev/zero | tr '\\0' 'e' >&2; exit 255");
     let index = SharedIndex::new(Index::new());
     let id = add(&index, "/data");
-    assert!(remote::sync_with(ssh.to_str().unwrap(), &index, id, &Progress::default()).is_err());
+    assert!(ssh::sync_with(ssh.to_str().unwrap(), &index, id, &Progress::default()).is_err());
 }
 
 #[test]
@@ -261,14 +261,14 @@ fn an_incomplete_listing_does_not_prune() {
     let ssh = ssh.to_str().unwrap();
     let index = SharedIndex::new(Index::new());
     let id = add(&index, tree.to_str().unwrap());
-    remote::sync_with(ssh, &index, id, &Progress::default()).unwrap();
+    ssh::sync_with(ssh, &index, id, &Progress::default()).unwrap();
     // find exits 1 (unreadable folder) with a partial listing: b.txt is not mentioned.
     let partial = script(
         dir.path(),
         "ssh-partial",
         "printf '1\\t1\\t1\\t8\\t1.0\\t0\\tf\\ta.txt\\0'; echo 'find: x: Permission denied' >&2; exit 1",
     );
-    remote::sync_with(partial.to_str().unwrap(), &index, id, &Progress::default()).unwrap();
+    ssh::sync_with(partial.to_str().unwrap(), &index, id, &Progress::default()).unwrap();
     let index = index.read();
     let root = index.volume(id).unwrap().root;
     assert_eq!(names(&index, root), ["a.txt", "b.txt"]);
@@ -317,7 +317,7 @@ fn a_cancelled_sftp_walk_is_interrupted() {
     let id = index.write().add_remote(&Remote::new("sftp@box", tree.to_str().unwrap()).unwrap());
     let progress = Progress::default();
     progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-    let err = remote::sync_with(ssh.to_str().unwrap(), &index, id, &progress).unwrap_err();
+    let err = ssh::sync_with(ssh.to_str().unwrap(), &index, id, &progress).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
 }
 
@@ -350,7 +350,7 @@ fn a_server_without_gnu_find_is_indexed_over_sftp_and_remembered() {
     let index = SharedIndex::new(Index::new());
     let id = index.write().add_remote(&Remote::new("sftp@box", tree.to_str().unwrap()).unwrap());
     let progress = Progress::default();
-    remote::sync_with(ssh, &index, id, &progress).unwrap();
+    ssh::sync_with(ssh, &index, id, &progress).unwrap();
     {
         let index = index.read();
         let root = index.volume(id).unwrap().root;
@@ -376,12 +376,12 @@ fn a_server_without_gnu_find_is_indexed_over_sftp_and_remembered() {
         let c = index.volume(id).unwrap().capacity.expect("df worked over the same ssh");
         assert!(c.total > 0 && c.free <= c.total);
     }
-    assert!(remote::is_sftp_only(&Remote::new("sftp@box", tree.to_str().unwrap()).unwrap()));
+    assert!(ssh::is_sftp_only(&Remote::new("sftp@box", tree.to_str().unwrap()).unwrap()));
 
     // A refresh goes straight to SFTP (find is not tried again) and prunes what is gone.
     fs::remove_file(tree.join("gone.txt")).unwrap();
     fs::remove_dir_all(tree.join("a/b")).unwrap();
-    remote::sync_with(ssh, &index, id, &Progress::default()).unwrap();
+    ssh::sync_with(ssh, &index, id, &Progress::default()).unwrap();
     assert_eq!(fs::read_to_string(dir.path().join("find.log")).unwrap().lines().count(), 1);
     let index = index.read();
     let root = index.volume(id).unwrap().root;
@@ -407,10 +407,10 @@ fn an_unreadable_folder_over_sftp_keeps_stale_entries() {
     let id = index
         .write()
         .add_remote(&Remote::new("sftp-locked@box", tree.to_str().unwrap()).unwrap());
-    remote::sync_with(ssh, &index, id, &Progress::default()).unwrap();
+    ssh::sync_with(ssh, &index, id, &Progress::default()).unwrap();
     fs::set_permissions(tree.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
     let progress = Progress::default();
-    let result = remote::sync_with(ssh, &index, id, &progress);
+    let result = ssh::sync_with(ssh, &index, id, &progress);
     fs::set_permissions(tree.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
     result.unwrap();
     let index = index.read();
@@ -438,12 +438,12 @@ fn sftp_failures_are_reported_and_a_file_root_is_refused() {
     let missing = index
         .write()
         .add_remote(&Remote::new("sftp-missing@box", "/no/such/folder").unwrap());
-    let err = remote::sync_with(ssh, &index, missing, &Progress::default()).unwrap_err();
+    let err = ssh::sync_with(ssh, &index, missing, &Progress::default()).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
     let file = index
         .write()
         .add_remote(&Remote::new("sftp-file@box", dir.path().join("file").to_str().unwrap()).unwrap());
-    let err = remote::sync_with(ssh, &index, file, &Progress::default()).unwrap_err();
+    let err = ssh::sync_with(ssh, &index, file, &Progress::default()).unwrap_err();
     assert!(err.to_string().contains("not a folder"), "{err}");
     assert_eq!(index.read().live_count(), 2);
 }
@@ -461,7 +461,7 @@ fn one_folder_of_an_ssh_remote_is_synced_alone() {
     let ssh = ssh.to_str().unwrap();
     let index = SharedIndex::new(Index::new());
     let id = add(&index, tree.to_str().unwrap());
-    remote::sync_with(ssh, &index, id, &Progress::default()).unwrap();
+    ssh::sync_with(ssh, &index, id, &Progress::default()).unwrap();
     assert!(remote::can_sync_folder(&index.read(), id));
 
     fs::remove_file(tree.join("a/old.txt")).unwrap();
@@ -472,7 +472,7 @@ fn one_folder_of_an_ssh_remote_is_synced_alone() {
         index.child_named(index.volume(id).unwrap().root, "a").unwrap()
     };
     let progress = Progress::default();
-    remote::sync_folder_with(ssh, &index, a, &progress).unwrap();
+    ssh::sync_folder_with(ssh, &index, a, &progress).unwrap();
 
     let index = index.read();
     let root = index.volume(id).unwrap().root;
@@ -494,12 +494,12 @@ fn a_cancelled_remote_sync_is_interrupted_and_prunes_nothing() {
     let ssh = ssh.to_str().unwrap();
     let index = SharedIndex::new(Index::new());
     let id = add(&index, tree.to_str().unwrap());
-    remote::sync_with(ssh, &index, id, &Progress::default()).unwrap();
+    ssh::sync_with(ssh, &index, id, &Progress::default()).unwrap();
     fs::remove_file(tree.join("keep.txt")).unwrap();
 
     let progress = Progress::default();
     progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-    let err = remote::sync_with(ssh, &index, id, &progress).unwrap_err();
+    let err = ssh::sync_with(ssh, &index, id, &progress).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
     let index = index.read();
     assert_eq!(names(&index, index.volume(id).unwrap().root), ["keep.txt"]);
@@ -516,12 +516,12 @@ fn a_folder_name_with_quotes_and_spaces_is_synced_alone() {
     let ssh = ssh.to_str().unwrap();
     let index = SharedIndex::new(Index::new());
     let id = add(&index, tree.to_str().unwrap());
-    remote::sync_with(ssh, &index, id, &Progress::default()).unwrap();
+    ssh::sync_with(ssh, &index, id, &Progress::default()).unwrap();
     fs::write(tree.join("it's here/two.txt"), "2").unwrap();
     let folder = {
         let index = index.read();
         index.child_named(index.volume(id).unwrap().root, "it's here").unwrap()
     };
-    remote::sync_folder_with(ssh, &index, folder, &Progress::default()).unwrap();
+    ssh::sync_folder_with(ssh, &index, folder, &Progress::default()).unwrap();
     assert_eq!(names(&index.read(), folder), ["one.txt", "two.txt"]);
 }

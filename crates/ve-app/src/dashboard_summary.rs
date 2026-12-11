@@ -5,7 +5,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::time::{Duration, Instant};
-use ve_core::{Candidate, Category, CategoryMap, EntryId, Index, OwnerId, OwnerKind, Query};
+use ve_core::{Candidate, Category, CategoryMap, EntryId, Index, NameReader, OwnerId, OwnerKind, Query};
 
 /// Rows in each of the Largest files and Recently modified tables.
 pub const LIST_LEN: usize = 6;
@@ -120,6 +120,7 @@ fn summarize_with(
     let mut volumes = Vec::new();
     let mut largest = Best::new(LIST_LEN);
     let mut newest = Best::new(pool_len);
+    let mut names = NameReader::default();
 
     for (_, volume) in index.volumes() {
         let mut summary = VolumeSummary {
@@ -144,7 +145,7 @@ fn summarize_with(
                     newest.push(modified, child);
                 }
                 let size = index.on_disk(child);
-                let category = categories.of_name(index.name(child));
+                let category = categories.of_name(index.name_in(child, &mut names));
                 let slot = &mut totals[category as usize];
                 slot.0 += size;
                 slot.1 += 1;
@@ -161,7 +162,7 @@ fn summarize_with(
     let pool = newest.into_sorted();
     let truncated = pool.len() == pool_len;
     let recent_ids = recent.map_or_else(Vec::new, |query| {
-        let mut scratch = (String::new(), Vec::new());
+        let mut scratch = (String::new(), Vec::new(), NameReader::default());
         let mut ids: Vec<EntryId> = pool
             .iter()
             .copied()
@@ -194,14 +195,14 @@ fn summarize_with(
         let parent = index.parent(id);
         FileRow {
             id,
-            name: index.name(id).to_owned(),
+            name: index.name(id).into_owned(),
             folder: parent.map(|p| index.path(p).display().to_string()).unwrap_or_default(),
             volume: index
                 .volume_of(id)
                 .and_then(|v| index.volume(v))
                 .map(|v| v.identity.clone())
                 .unwrap_or_default(),
-            category: categories.of_name(index.name(id)),
+            category: categories.of_name(&index.name(id)),
             size: index.on_disk(id),
             modified: index.modified(id),
         }
@@ -210,7 +211,7 @@ fn summarize_with(
         generation: index.generation(),
         recent_error,
         categories: totals,
-        entries: index.live_count() as u64,
+        entries: index.entry_count() as u64,
         volumes,
         owners: largest_owners(index, OWNER_LEN),
         largest: largest.into_sorted().into_iter().map(row).collect(),
@@ -285,13 +286,13 @@ fn largest_owners(index: &Index, n: usize) -> Vec<OwnerRow> {
 }
 
 /// Whether the file `id` matches `query`; `scratch` is reused between calls.
-fn matches(index: &Index, query: &Query, id: EntryId, scratch: &mut (String, Vec<EntryId>)) -> bool {
+fn matches(index: &Index, query: &Query, id: EntryId, scratch: &mut (String, Vec<EntryId>, NameReader)) -> bool {
     let path = query.needs_path().then(|| {
         index.write_match_path(id, &mut scratch.0, &mut scratch.1);
         scratch.0.as_str()
     });
     query.matches(&Candidate {
-        name: index.name(id),
+        name: index.name_in(id, &mut scratch.2),
         path,
         is_dir: false,
         logical: index.logical(id),
@@ -518,8 +519,9 @@ pub fn talker(table: &ve_engine::net::Connections) -> Option<Talker> {
 }
 
 /// What is talking, from the Network Module's last hour: the busiest interface, how many
-/// connections were open in that hour, and `talker`, the process holding the most open now,
-/// which the line inspects. Its severity is that interface's average throughput against
+/// connections were open in that hour, and the Process that moved the most bytes over TCP in
+/// it, which the line inspects; where traffic per Process was not read, `talker`, the process
+/// holding the most open now. Its severity is that interface's average throughput against
 /// [`REFERENCE_RATE`].
 pub fn talking_answer(net: &ve_engine::net::Summary, talker: Option<Talker>) -> Answer {
     if net.seconds == 0 {
@@ -556,18 +558,28 @@ pub fn talking_answer(net: &ve_engine::net::Summary, talker: Option<Talker>) -> 
         None => (0., "nothing moved in the last hour".to_owned()),
     };
     let mut text = format!("{busiest} · {connections}");
-    if let Some(t) = &talker {
+    let inspect = if let Some(top) = net.top_process() {
+        text.push_str(&format!(
+            " · {} moved the most over TCP, {}",
+            top.name,
+            crate::format::size(top.moved())
+        ));
+        Some(top.id)
+    } else if let Some(t) = &talker {
         text.push_str(&format!(
             " · {} holds the most open, {}",
             t.name,
             crate::format::count(t.connections as u64)
         ));
-    }
+        Some(t.id)
+    } else {
+        None
+    };
     Answer {
         question: Question::Talking,
         severity: Some(severity),
         text,
-        inspect: talker.map(|t| crate::inspector::Inspected::Process(t.id)),
+        inspect: inspect.map(crate::inspector::Inspected::Process),
     }
 }
 
@@ -661,7 +673,7 @@ mod tests {
         assert_eq!(of(Category::Audio), (300, 2));
         // one.txt and two.txt are one file: 50 bytes, once ("txt" is Document or Other).
         assert_eq!(s.indexed(), 1000 + 300 + 300 + 50);
-        assert_eq!(s.entries, index().live_count() as u64);
+        assert_eq!(s.entries, index().live_count() as u64 - 2);
     }
 
     #[test]
@@ -745,7 +757,7 @@ mod tests {
         let shared = ve_scan::SharedIndex::new(index());
         let remote = ve_core::Remote::new("me@box", tree.to_str().unwrap()).unwrap();
         let id = shared.write().add_remote(&remote);
-        ve_scan::remote::sync_with(ssh.to_str().unwrap(), &shared, id, &ve_scan::Progress::default()).unwrap();
+        ve_scan::ssh::sync_with(ssh.to_str().unwrap(), &shared, id, &ve_scan::Progress::default()).unwrap();
         let before = sum(&index(), None);
         let s = sum(&shared.read(), None);
         let lane = s.volume(&remote.identity()).expect("the Remote has a lane");
@@ -835,6 +847,7 @@ mod tests {
                 last_seen: 0,
             }],
             connections: None,
+            processes: None,
         }
     }
 
@@ -932,6 +945,37 @@ mod tests {
             answers[0].text
         );
         assert_eq!(answers[0].inspect, Some(crate::inspector::Inspected::Process(browser)));
+    }
+
+    #[test]
+    fn the_talking_answer_names_and_opens_the_process_that_moved_the_most_bytes() {
+        use ve_engine::net::ProcessTraffic;
+        let rsync = ve_engine::perf::ProcessId { pid: 30, start: 4 };
+        let traffic = |pid, name: &str, received, sent| ProcessTraffic {
+            id: ve_engine::perf::ProcessId { pid, start: 4 },
+            name: name.into(),
+            received,
+            sent,
+        };
+        let mut hour = net(10, 1_000);
+        hour.processes = Some(vec![traffic(30, "rsync", 0, 3 * 1024 * 1024), traffic(9, "firefox", 2_000, 0)]);
+        // The process holding the most connections is not the one moving the most bytes.
+        let holder = Talker {
+            id: ve_engine::perf::ProcessId { pid: 9, start: 4 },
+            name: "firefox".into(),
+            connections: 12,
+        };
+        let answer = talking_answer(&hour, Some(holder.clone()));
+        assert!(answer.text.ends_with("· rsync moved the most over TCP, 3.00 MB"), "{}", answer.text);
+        assert_eq!(answer.inspect, Some(crate::inspector::Inspected::Process(rsync)));
+
+        // Where nothing moved over TCP, the holder of the most connections is named instead.
+        hour.processes = Some(vec![traffic(30, "rsync", 0, 0)]);
+        assert!(
+            talking_answer(&hour, Some(holder))
+                .text
+                .ends_with("· firefox holds the most open, 12")
+        );
     }
 
     #[test]
