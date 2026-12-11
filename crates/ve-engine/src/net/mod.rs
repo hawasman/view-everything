@@ -35,7 +35,7 @@ pub struct InterfaceCounters {
 }
 
 /// One interface in a sample: the bytes it moved since the previous reading, `seconds` before.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Interface {
     pub name: Arc<str>,
     /// Unknown for an interface that just appeared, or whose counter was reset.
@@ -311,7 +311,7 @@ fn order(a: &Connection, b: &Connection) -> std::cmp::Ordering {
 /// not readable without administrator rights, so bytes cannot rank connections.
 pub const RETAINED: usize = 200;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Protocol {
     Tcp,
     Udp,
@@ -328,7 +328,7 @@ impl Protocol {
 
 /// A socket's state, as the kernel numbers it in `/proc/net/tcp`. UDP has no handshake: a
 /// UDP socket is [`State::Established`] once it has a remote end, [`State::Close`] otherwise.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum State {
     Established,
     SynSent,
@@ -430,7 +430,7 @@ pub struct TcpBytes {
 }
 
 /// What one Process moved over its TCP sockets in a stretch: bytes received and sent.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProcessTraffic {
     pub id: ProcessId,
     /// Shared with the process table.
@@ -448,7 +448,7 @@ impl ProcessTraffic {
 
 /// TCP traffic per Process between two readings `seconds` apart: what each of the user's own
 /// Processes holding a counted TCP socket moved in that time, the most first.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Traffic {
     pub seconds: u32,
     pub processes: Vec<ProcessTraffic>,
@@ -590,7 +590,7 @@ fn traffic_tables(timeline: &Timeline<Sample>, from: i64, to: i64) -> Vec<Arc<Tr
 }
 
 /// What each Process moved over `tables`, the most first; `None` when there are none.
-fn totals(tables: &[Arc<Traffic>]) -> Option<Vec<ProcessTraffic>> {
+pub(crate) fn totals(tables: &[Arc<Traffic>]) -> Option<Vec<ProcessTraffic>> {
     if tables.is_empty() {
         return None;
     }
@@ -622,7 +622,7 @@ fn holders(table: Option<&ProcessCountersTable>) -> HashMap<u32, (ProcessId, &Ar
 }
 
 /// The process holding a connection (not an Owner: that is what a folder belongs to).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Holder {
     Process {
         id: ProcessId,
@@ -636,7 +636,7 @@ pub enum Holder {
 }
 
 /// One open connection or listening socket.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Connection {
     pub protocol: Protocol,
     pub local: SocketAddr,
@@ -661,7 +661,7 @@ impl Connection {
 /// The connections open at one reading, most worth keeping first (see [`State`]), then by
 /// protocol and address. A connection still open at the next reading is the same `Arc` there,
 /// so the hour's tables share one copy of each.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Connections {
     pub list: Vec<Arc<Connection>>,
 }

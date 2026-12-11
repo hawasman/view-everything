@@ -6,10 +6,12 @@
 //! Recording runs only while a client asks for it (the window is open, or keep-in-tray is on);
 //! the seconds it did not run are gaps.
 
+mod disk;
 mod linux;
 mod process;
 mod summary;
 
+pub use disk::{CAP, MINUTES_SPAN, Minute, MinuteProcess};
 pub use linux::LinuxBackend;
 use process::PrevProcesses;
 pub use process::{Details, Io, Process, ProcessCounters, ProcessCountersTable, ProcessId, Processes, RETAINED};
@@ -39,7 +41,7 @@ const SECTOR: u64 = 512;
 
 /// A reading a backend can take, or `Unsupported` where it cannot (no reader on this
 /// platform, a missing file): distinct from zero.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Reading<T> {
     Value(T),
     Unsupported,
@@ -61,7 +63,7 @@ impl<T> From<Option<T>> for Reading<T> {
 }
 
 /// Which kind of core a logical CPU is, where the kernel says so.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CoreKind {
     Performance,
     Efficiency,
@@ -94,7 +96,7 @@ pub struct DiskCounters {
 }
 
 /// Memory composition, in bytes.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Memory {
     pub total: u64,
     /// Taken by programs: neither free nor cache.
@@ -108,7 +110,7 @@ pub struct Memory {
 }
 
 /// Swap space, in bytes; `total` 0 is a system without swap.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Swap {
     pub total: u64,
     pub used: u64,
@@ -161,7 +163,7 @@ pub fn platform_backend() -> Option<Box<dyn Backend>> {
 }
 
 /// One logical CPU in a sample.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Core {
     pub id: u32,
     pub kind: CoreKind,
@@ -169,7 +171,7 @@ pub struct Core {
     pub busy: Reading<f32>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Cpu {
     /// Busy share of the whole machine, 0 to 1.
     pub busy: Reading<f32>,
@@ -177,7 +179,7 @@ pub struct Cpu {
 }
 
 /// One block device's throughput over the second, in bytes per second.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Disk {
     /// One allocation per device, shared by every sample that names it.
     pub name: Arc<str>,
@@ -186,7 +188,7 @@ pub struct Disk {
 }
 
 /// The system at one second.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Sample {
     /// Unix seconds.
     pub time: i64,
@@ -376,6 +378,8 @@ pub(crate) struct Store {
     /// A client shows the process table: each process's I/O is read.
     process_io: AtomicBool,
     wake: Condvar,
+    /// The Timeline on disk, once [`Perf::open_disk`] gave it a folder.
+    disk: Mutex<Option<disk::Folder>>,
     repaint: Repaint,
 }
 
@@ -410,6 +414,7 @@ impl Perf {
                 watched: AtomicBool::new(false),
                 process_io: AtomicBool::new(false),
                 wake: Condvar::new(),
+                disk: Mutex::new(None),
                 repaint,
             }),
         }
@@ -463,6 +468,30 @@ impl Perf {
     /// are dropped.
     pub fn tick(&self, now: i64) {
         self.inner.tick(now);
+    }
+
+    /// Keeps the Timeline in folder `dir` as well, capped at `cap` bytes (ADR-0019), and
+    /// loads the newest hour of samples recorded there before: the seconds since are a gap.
+    /// Samples recorded meanwhile stay; the loaded ones go before them.
+    pub fn open_disk(&self, dir: std::path::PathBuf, cap: u64) {
+        self.inner.attach_disk(dir, cap);
+        self.inner.load_disk();
+    }
+
+    /// Writes the seconds recorded since the last minute ended to disk; they are otherwise
+    /// written once it ends. A quit calls this, through [`Drop`] or `Engine::shutdown`.
+    pub fn flush(&self) {
+        if let Some(disk) = self.inner.disk.lock().as_mut() {
+            disk.flush();
+        }
+    }
+
+    /// The per-minute rollups on disk from `from` to `to` (inclusive, by minute start), oldest
+    /// first; none without a folder.
+    pub fn minutes(&self, from: i64, to: i64) -> Vec<Minute> {
+        // Read outside the lock, so a long range never holds up the recorder.
+        let dir = self.inner.disk.lock().as_ref().map(|d| d.dir().to_path_buf());
+        dir.map_or_else(Vec::new, |dir| disk::minutes(&dir, from, to))
     }
 
     /// The newest sample, if any second of the last hour was recorded.
@@ -574,6 +603,8 @@ impl Drop for Perf {
     fn drop(&mut self) {
         self.inner.state.lock().stopping = true;
         self.inner.wake.notify_all();
+        // The seconds of the minute so far, written now rather than lost.
+        self.flush();
     }
 }
 
@@ -613,6 +644,57 @@ fn record(inner: &Arc<Store>) {
 }
 
 impl Store {
+    /// Starts keeping the Timeline in folder `dir`; see [`Perf::open_disk`]. Cheap: what is
+    /// there already is read by [`Store::load_disk`].
+    pub(crate) fn attach_disk(&self, dir: std::path::PathBuf, cap: u64) {
+        *self.disk.lock() = Some(disk::Folder::new(dir, cap));
+    }
+
+    /// Loads the newest hour recorded in the Timeline folder before the samples recorded
+    /// since it was attached, and rolls up its last minute if that was cut off.
+    pub(crate) fn load_disk(&self) {
+        let Some(dir) = self.disk.lock().as_ref().map(|d| d.dir().to_path_buf()) else {
+            return;
+        };
+        let (loaded, rolled) = disk::load(&dir);
+        let last = loaded
+            .last()
+            .map(|s| disk::minute_of(s.time))
+            .filter(|&m| rolled.is_none_or(|r| r < m));
+        let last_seconds: Vec<Arc<Sample>> = match last {
+            Some(m) => loaded.iter().filter(|s| disk::minute_of(s.time) == m).cloned().collect(),
+            None => Vec::new(),
+        };
+        {
+            let mut state = self.state.lock();
+            let current: Vec<(i64, Arc<Sample>)> = state.timeline.range(i64::MIN, i64::MAX).map(|(t, s)| (t, s.clone())).collect();
+            let first = current.first().map(|&(t, _)| t);
+            let mut timeline = Timeline::new(SPAN);
+            for sample in loaded.into_iter().filter(|s| first.is_none_or(|t| s.time < t)) {
+                timeline.push(sample.time, sample);
+            }
+            for (t, sample) in current {
+                timeline.push(t, sample);
+            }
+            state.timeline = timeline;
+        }
+        let Some(minute) = last else { return };
+        let mut slot = self.disk.lock();
+        let Some(disk) = slot.as_mut() else { return };
+        match disk.pending() {
+            // Nothing recorded since: the next tick rolls it up.
+            None => disk.set_pending(minute),
+            // Recording went on in a later minute: roll it up now.
+            Some(p) if minute < p => {
+                if let Some(rollup) = disk::roll_up(minute, &last_seconds) {
+                    disk.write_minute(&rollup);
+                }
+            }
+            // The same minute: its rollup takes the loaded seconds from the Timeline.
+            Some(_) => {}
+        }
+    }
+
     /// Runs `f` on the Timeline, under its lock.
     pub(crate) fn timeline<R>(&self, f: impl FnOnce(&Timeline<Sample>) -> R) -> R {
         f(&self.state.lock().timeline)
@@ -668,19 +750,44 @@ impl Store {
             reader.prev = Some((now, counters));
             (sample, live)
         };
-        let first = {
+        let mut disk = self.disk.lock();
+        // A finished minute is rolled up from its seconds before they can expire.
+        let finished = disk.as_mut().and_then(|d| d.finished_minute(now));
+        let (first, sample, rollup) = {
             let mut state = self.state.lock();
+            let rollup = finished.map(|minute| {
+                let samples: Vec<Arc<Sample>> = state.timeline.range(minute, minute + 59).map(|(_, s)| s.clone()).collect();
+                (minute, samples)
+            });
             state.timeline.expire(now);
             if let Some(live) = live {
                 state.live_processes = live.processes;
                 state.live_connections = live.connections;
                 state.live_traffic = live.traffic;
             }
-            let Some(sample) = sample else { return };
-            let first = state.timeline.is_empty();
-            state.timeline.push(now, Arc::new(sample));
-            first
+            let sample = sample.map(Arc::new);
+            let first = sample.is_some() && state.timeline.is_empty();
+            if let Some(sample) = &sample {
+                state.timeline.push(now, sample.clone());
+            }
+            (first, sample, rollup)
         };
+        if let Some(disk) = disk.as_mut() {
+            if let Some((minute, samples)) = rollup {
+                // The minute's seconds go to disk as one member, then its rollup.
+                disk.flush();
+                if let Some(rollup) = disk::roll_up(minute, &samples) {
+                    disk.write_minute(&rollup);
+                }
+            }
+            if let Some(sample) = &sample {
+                disk.write(sample);
+            }
+        }
+        drop(disk);
+        if sample.is_none() {
+            return;
+        }
         if first || self.watched.load(Ordering::Relaxed) {
             (self.repaint)();
         }
