@@ -18,6 +18,7 @@ pub const PAGE: PageDef = PageDef {
     view,
     lane: None,
     facts: None,
+    inspector_body: None,
 };
 
 fn view(_: &State, _: &mut Cx<State>, p: &Palette) -> El {

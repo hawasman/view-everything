@@ -58,11 +58,37 @@ impl Row {
         if self.folders { "2 folders" } else { "File" }
     }
 
+    /// The side Keep starts on: the original, not a copy of it. A side whose own name reads as a
+    /// copy ("… copy", "… (backup)", "… (2)") loses to one that doesn't; then the shortest path
+    /// wins (a copy usually adds to the name or sits deeper); then the first.
+    pub fn original(&self) -> usize {
+        let rank = |s: &Side| (looks_like_a_copy(&s.path), s.path.as_os_str().len());
+        (0..self.sides.len()).min_by_key(|&i| rank(&self.sides[i])).unwrap_or(0)
+    }
+
     /// Every copy outside side `kept`: what Trash others takes.
     pub fn others(&self, kept: usize) -> Vec<EntryId> {
         let others = self.sides.iter().enumerate().filter(|&(i, _)| i != kept);
         others.flat_map(|(_, s)| s.copies.iter().map(|&(id, _)| id)).collect()
     }
+}
+
+/// Whether `path`'s own name (its stem, for a file) reads as a copy of another: it ends in
+/// "copy" or "backup" (a number after it allowed: "copy 2"), or brackets holding one of them or a
+/// number ("(2)").
+fn looks_like_a_copy(path: &std::path::Path) -> bool {
+    let Some(stem) = path.file_stem() else { return false };
+    let stem = stem.to_string_lossy().trim().to_lowercase();
+    let marker = |w: &str| w.ends_with("copy") || w.ends_with("backup");
+    if let Some(inner) = stem
+        .strip_suffix(')')
+        .and_then(|s| s.rsplit_once('('))
+        .map(|(_, inner)| inner.trim())
+        && (marker(inner) || (!inner.is_empty() && inner.bytes().all(|b| b.is_ascii_digit())))
+    {
+        return true;
+    }
+    marker(stem.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, ' ' | '-' | '_')))
 }
 
 /// A search's place: (stage, done, total) while files are hashed.

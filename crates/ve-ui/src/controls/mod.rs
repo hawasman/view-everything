@@ -335,6 +335,14 @@ pub fn confirm_footer<S: 'static>(
         .w_full()
         .gap(theme::INNER)
         .justify_end()
-        .child(dialog_button(&format!("{key}/cancel"), "Cancel", Kind::Secondary, false, false, p, on_cancel))
+        .child(dialog_button(
+            &format!("{key}/cancel"),
+            "Cancel",
+            Kind::Secondary,
+            false,
+            false,
+            p,
+            on_cancel,
+        ))
         .child(dialog_button(&format!("{key}/ok"), ok, Kind::Primary, ok_disabled, true, p, on_ok))
 }

@@ -45,6 +45,9 @@ pub struct PageDef {
     /// rows; empty when it knows nothing more.
     #[allow(clippy::type_complexity)]
     pub facts: Option<fn(&State) -> Vec<(String, String)>>,
+    /// Controls the Inspector draws under the facts while this page's selection shows (Duplicates'
+    /// Keep).
+    pub inspector_body: Option<fn(&State, &Palette) -> El>,
 }
 
 impl PageDef {

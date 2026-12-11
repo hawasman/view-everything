@@ -38,6 +38,7 @@ pub const PAGE: PageDef = PageDef {
     view,
     lane: None,
     facts: Some(facts),
+    inspector_body: Some(inspector_body),
 };
 
 /// The table's key; its rows' memos start with it.
@@ -51,7 +52,7 @@ pub struct DuplicatesState {
     look: Arc<Look>,
     rows: Option<Arc<DupRows>>,
     pub table: Option<Table>,
-    /// The side to keep per row (by `Row::key`); unset keeps the first.
+    /// The side to keep per row (by `Row::key`); unset keeps `Row::original`.
     keep: HashMap<u64, usize>,
     /// Hidden folders are searched too.
     show_hidden: bool,
@@ -71,7 +72,11 @@ impl DuplicatesState {
 
     /// The side kept of `row`.
     fn kept(&self, row: &Row) -> usize {
-        self.keep.get(&row.key).copied().filter(|&k| k < row.sides.len()).unwrap_or(0)
+        self.keep
+            .get(&row.key)
+            .copied()
+            .filter(|&k| k < row.sides.len())
+            .unwrap_or_else(|| row.original())
     }
 }
 
@@ -298,6 +303,56 @@ fn search_bar(s: &State, p: &Palette) -> El {
                 }
             },
         ))
+}
+
+/// The Inspector's part for the chosen row: Keep one of its sides, then Trash others.
+fn inspector_body(s: &State, p: &Palette) -> El {
+    let st = &s.duplicates;
+    let Some(r) = st.chosen() else { return rune::el() };
+    let kept = st.kept(r);
+    let mut part = col()
+        .key("inspector/keep")
+        .w_full()
+        .gap(theme::INNER)
+        .child(caption(if r.folders { "Keep one folder" } else { "Keep one copy" }, p));
+    for (i, side) in r.sides.iter().enumerate() {
+        let is_kept = i == kept;
+        let key = r.key;
+        part = part.child(
+            row()
+                .key(format!("inspector/keep/{i}"))
+                .w_full()
+                .gap(theme::INNER)
+                .center_y()
+                .child(widgets::button(
+                    &format!("inspector/keep/{i}/keep"),
+                    if is_kept { "Kept" } else { "Keep" },
+                    Button::Secondary,
+                    is_kept,
+                    p,
+                    move |s: &mut State, _: &mut Tx| {
+                        s.duplicates.keep.insert(key, i);
+                    },
+                ))
+                .child(
+                    text(side.path.display().to_string())
+                        .font(theme::SMALL)
+                        .color(if is_kept { p.text } else { p.muted })
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                ),
+        );
+    }
+    let others = r.others(kept);
+    part.child(widgets::button(
+        "inspector/keep/trash-others",
+        &format!("Trash others ({})", duplicates_counted(others.len())),
+        Button::Secondary,
+        s.engine.is_none() || others.is_empty(),
+        p,
+        move |s: &mut State, _: &mut Tx| crate::actions::ask_trash(s, others.clone()),
+    ))
 }
 
 /// "1 Duplicate", "4 Duplicates".
@@ -556,5 +611,43 @@ mod tests {
         rt.update(move |s, tx| take(s, look, tx));
         assert!(rt.state.selection.is_none());
         assert_eq!(rt.state.duplicates.table.as_ref().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn keep_starts_on_the_original_not_the_copy() {
+        let row = |paths: &[&str]| model::Row {
+            key: 0,
+            folders: false,
+            title: String::new(),
+            place: String::new(),
+            files: 1,
+            copies: paths.len(),
+            wasted: 0,
+            sides: paths
+                .iter()
+                .enumerate()
+                .map(|(i, p)| model::Side {
+                    path: (*p).into(),
+                    copies: vec![(EntryId(i as u32), (*p).into())],
+                })
+                .collect(),
+        };
+        let original = |paths: &[&str]| paths[row(paths).original()].to_owned();
+        assert_eq!(original(&["/p/Photos 2024 copy", "/p/Photos 2024"]), "/p/Photos 2024");
+        assert_eq!(original(&["/p/Photos 2024 (backup)", "/p/Photos 2024"]), "/p/Photos 2024");
+        assert_eq!(original(&["/a/report (2).pdf", "/a/b/c/report.pdf"]), "/a/b/c/report.pdf");
+        assert_eq!(original(&["/a/Copy 3/x.txt", "/a/x copy 2.txt"]), "/a/Copy 3/x.txt");
+        // No name reads as a copy: the shortest path, then the first.
+        assert_eq!(original(&["/deep/er/x", "/top/x"]), "/top/x");
+        assert_eq!(original(&["/a/x", "/b/x"]), "/a/x");
+    }
+
+    #[test]
+    fn the_inspector_keeps_a_side() {
+        let mut rt = runtime();
+        assert!(rt.find("inspector/keep/1").is_some(), "Keep is in the Inspector");
+        click(&mut rt, "inspector/keep/0/keep");
+        let st = &rt.state.duplicates;
+        assert_eq!(st.kept(st.chosen().unwrap()), 0);
     }
 }

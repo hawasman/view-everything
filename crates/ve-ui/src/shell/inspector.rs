@@ -59,7 +59,8 @@ pub fn view(s: &State, p: &Palette) -> El {
                 .child(text(breakable(&value)).font(theme::BODY).color(p.text).wrap()),
         );
     }
-    panel.child(list)
+    let body = pages::def(s.page).inspector_body.map(|body| body(s, p));
+    panel.child(list).children(body)
 }
 
 /// `value` with a line break allowed after each `/`, `=` and `,`: Rune's text wraps only where
