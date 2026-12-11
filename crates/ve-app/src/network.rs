@@ -262,7 +262,15 @@ fn traffic_row(i: usize, traffic: &Traffic, program: &ProgramTraffic, hour: Opti
         .text_size(px(FS_BODY))
         .border_t_1()
         .border_color(p.border)
-        .child(div().w(px(TRAFFIC_PROGRAM_W)).flex_1().min_w_0().truncate().child(program.label()))
+        // The hour's totals come with Owners; the Moment's table, grouped here, has none.
+        .child(
+            div()
+                .w(px(TRAFFIC_PROGRAM_W))
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(hour.map_or_else(|| program.label(), ProgramTraffic::label)),
+        )
         .child(cell(per_second(program.received), program.received == 0))
         .child(cell(per_second(program.sent), program.sent == 0))
         .child(cell(moved(hour.map(|h| h.received)), hour.is_none()))

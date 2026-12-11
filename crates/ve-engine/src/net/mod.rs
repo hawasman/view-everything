@@ -31,6 +31,7 @@ use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use traffic::tables_read;
 
 /// One interface's cumulative byte counts as a backend reads them.
@@ -146,11 +147,22 @@ impl InterfaceSummary {
     }
 }
 
+/// How long an executable's Owner is taken as found: a Sync can find Owners after it.
+const OWNER_FRESH: Duration = Duration::from_secs(60);
+
+/// Executables whose Owners are kept at most.
+const OWNERS_SEEN: usize = 1024;
+
+/// The Owner found for an executable, if any, and when.
+type OwnerSeen = (Option<Arc<str>>, Instant);
+
 /// The engine's handle on Network samples (`net.live`, `net.at`, `net.summary`): a view of the
 /// Performance recorder's Timeline, which records them.
 pub struct Net {
     store: Arc<perf::Store>,
     owners: Option<Owners>,
+    /// The Owners `owners` found, and when, by executable.
+    owners_seen: Mutex<HashMap<Arc<str>, OwnerSeen>>,
     names: names::Names,
     /// The rollups last read for [`Net::traffic`].
     minutes: Mutex<Option<MinuteCache>>,
@@ -173,15 +185,11 @@ impl Net {
     /// The Network view of `perf`'s samples, each Program shown under the Owner `owners` finds
     /// for its executable.
     pub fn with_owners(perf: &Perf, owners: Option<Owners>) -> Net {
-        Net::with_names(perf, owners, names::Names::reverse_dns())
-    }
-
-    /// [`Net::with_owners`], Destination names looked up by `names`: for tests.
-    pub fn with_names(perf: &Perf, owners: Option<Owners>, names: names::Names) -> Net {
         Net {
             store: perf.store(),
             owners,
-            names,
+            owners_seen: Mutex::new(HashMap::new()),
+            names: names::Names::reverse_dns(),
             minutes: Mutex::new(None),
         }
     }
@@ -269,14 +277,22 @@ impl Net {
 
     /// What each Program moved with each Destination from `from` to `to` (inclusive), the
     /// most first; `None` when no second then has a traffic reading (not recorded, or not
-    /// readable on this platform). Whole minutes read the per-minute rollups on disk (ADR-0019),
-    /// so a Span reaches back 30 days; each keeps the top Programs and Destinations, the rest
-    /// summed in [`SpanTraffic::other`]. The other seconds read the tables of the last hour,
-    /// each keeping the top [`RETAINED`] Flows. For the rates at one Moment, read
-    /// [`NetSample::traffic`] from [`Net::at`] and group it with [`Net::programs`].
+    /// readable on this platform). Whole minutes older than the last hour's seconds read the
+    /// per-minute rollups on disk (ADR-0019), so a Span reaches back 30 days; each keeps the
+    /// top Programs and Destinations, the rest summed in [`SpanTraffic::other`]. The other
+    /// seconds read the tables of the last hour, each keeping the top [`RETAINED`] Flows. For
+    /// the rates at one Moment, read [`NetSample::traffic`] from [`Net::at`] and group it with
+    /// [`Net::programs`].
     pub fn traffic(&self, from: i64, to: i64) -> Option<SpanTraffic> {
-        // The whole minutes of the Span: their first and last starts.
-        let (first, last) = ((from + 59).div_euclid(60) * 60, (to + 1).div_euclid(60) * 60 - 60);
+        // The whole minutes of the Span: their first and last starts. Those the Timeline still
+        // holds read its seconds, which keep more Flows than a rollup; the minute it holds only
+        // part of reads its rollup.
+        let oldest = self.store.timeline(|t| t.range(i64::MIN, i64::MAX).next().map(|(t, _)| t));
+        let first = (from + 59).div_euclid(60) * 60;
+        let mut last = (to + 1).div_euclid(60) * 60 - 60;
+        if let Some(oldest) = oldest {
+            last = last.min(oldest.div_euclid(60) * 60);
+        }
         let minutes = self.minutes(first, last);
         let rolled: HashSet<i64> = minutes.iter().map(|m| m.time).collect();
         let tables: Vec<Arc<Traffic>> = self
@@ -305,9 +321,24 @@ impl Net {
         traffic::programs(&traffic.flows, |exe| self.owner(exe))
     }
 
-    /// The Owner of executable `exe`, where it has one.
+    /// The Owner of executable `exe`, where it has one. Asked of the Index once per executable
+    /// a minute, so a page drawing its rows every frame does not take the Index's lock each
+    /// time.
     fn owner(&self, exe: &str) -> Option<Arc<str>> {
-        self.owners.as_ref().and_then(|owners| owners(exe))
+        let owners = self.owners.as_ref()?;
+        let now = Instant::now();
+        if let Some((owner, at)) = self.owners_seen.lock().get(exe)
+            && now.duration_since(*at) < OWNER_FRESH
+        {
+            return owner.clone();
+        }
+        let owner = owners(exe);
+        let mut seen = self.owners_seen.lock();
+        if seen.len() >= OWNERS_SEEN {
+            seen.clear();
+        }
+        seen.insert(exe.into(), (owner.clone(), now));
+        owner
     }
 
     /// The rollups on disk of the minutes starting `first` to `last`. A page asks for the same

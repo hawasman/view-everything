@@ -4,7 +4,7 @@
 //! address is shown instead.
 
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::thread;
@@ -15,7 +15,7 @@ const CAPACITY: usize = 4096;
 /// Looks up the name of an address; `None` when it has none or the lookup failed. May block.
 pub type Lookup = Arc<dyn Fn(IpAddr) -> Option<String> + Send + Sync>;
 
-enum Entry {
+enum Answer {
     Pending,
     Found(Arc<str>),
     Failed,
@@ -23,9 +23,9 @@ enum Entry {
 
 #[derive(Default)]
 struct State {
-    cache: HashMap<IpAddr, Entry>,
+    cache: HashMap<IpAddr, Answer>,
     /// Addresses asked for and not looked up yet, oldest first.
-    queue: Vec<IpAddr>,
+    queue: VecDeque<IpAddr>,
     /// A thread is looking the queue up.
     working: bool,
 }
@@ -62,15 +62,15 @@ impl Names {
     pub fn name(&self, address: IpAddr) -> Option<Arc<str>> {
         let mut state = self.inner.state.lock();
         match state.cache.get(&address) {
-            Some(Entry::Found(name)) => return Some(name.clone()),
-            Some(Entry::Pending | Entry::Failed) => return None,
+            Some(Answer::Found(name)) => return Some(name.clone()),
+            Some(Answer::Pending | Answer::Failed) => return None,
             None => {}
         }
         if state.cache.len() >= CAPACITY {
-            state.cache.retain(|_, e| matches!(e, Entry::Pending));
+            state.cache.retain(|_, e| matches!(e, Answer::Pending));
         }
-        state.cache.insert(address, Entry::Pending);
-        state.queue.push(address);
+        state.cache.insert(address, Answer::Pending);
+        state.queue.push_back(address);
         if !state.working {
             state.working = true;
             let inner = self.inner.clone();
@@ -88,17 +88,17 @@ fn work(inner: &Inner) {
     loop {
         let address = {
             let mut state = inner.state.lock();
-            if state.queue.is_empty() {
+            let Some(address) = state.queue.pop_front() else {
                 state.working = false;
                 return;
-            }
-            state.queue.remove(0)
+            };
+            address
         };
-        let entry = match (inner.lookup)(address) {
-            Some(name) if !name.is_empty() => Entry::Found(name.trim_end_matches('.').into()),
-            _ => Entry::Failed,
+        let answer = match (inner.lookup)(address) {
+            Some(name) if !name.is_empty() => Answer::Found(name.trim_end_matches('.').into()),
+            _ => Answer::Failed,
         };
-        inner.state.lock().cache.insert(address, entry);
+        inner.state.lock().cache.insert(address, answer);
     }
 }
 

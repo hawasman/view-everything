@@ -147,25 +147,9 @@ pub(super) fn answer(net: &Net, name: &str, arguments: Value, now: i64) -> Resul
                         sample.time
                     )));
                 };
-                let rate = |p: ProgramTraffic| {
-                    let destinations: Vec<Value> = p
-                        .destinations
-                        .iter()
-                        .map(|d| {
-                            json!({
-                                "address": d.address.to_string(), "name": net.destination_name(d.address).as_deref(),
-                                "received_per_second": traffic.rate(d.received), "sent_per_second": traffic.rate(d.sent),
-                            })
-                        })
-                        .collect();
-                    json!({
-                        "program": &*p.program, "owner": p.owner.as_deref(),
-                        "received_per_second": traffic.rate(p.received), "sent_per_second": traffic.rate(p.sent),
-                        "destinations": destinations,
-                    })
-                };
+                let rate = |p: &ProgramTraffic| program_row(net, p, |b| traffic.rate(b), ["received_per_second", "sent_per_second"]);
                 let programs = net.programs(&traffic);
-                return Ok(page.answer(programs.into_iter(), rate, json!({ "at": args.at, "time": sample.time })));
+                return Ok(page.answer(programs.iter(), rate, json!({ "at": args.at, "time": sample.time })));
             }
             if args.at.is_some() {
                 return Err(Refusal::new(
@@ -181,27 +165,31 @@ pub(super) fn answer(net: &Net, name: &str, arguments: Value, now: i64) -> Resul
             })?;
             let other = json!({ "received": span.other.received, "sent": span.other.sent });
             Ok(page.answer(
-                span.programs.into_iter(),
-                |p: ProgramTraffic| {
-                    let destinations: Vec<Value> = p
-                        .destinations
-                        .iter()
-                        .map(|d| {
-                            json!({
-                                "address": d.address.to_string(), "name": net.destination_name(d.address).as_deref(),
-                                "received": d.received, "sent": d.sent,
-                            })
-                        })
-                        .collect();
-                    json!({
-                        "program": &*p.program, "owner": p.owner.as_deref(),
-                        "received": p.received, "sent": p.sent, "destinations": destinations,
-                    })
-                },
+                span.programs.iter(),
+                |p| program_row(net, p, |b| b, ["received", "sent"]),
                 json!({ "from": from, "to": to, "other": other }),
             ))
         }
     }
+}
+
+/// One Program as a row, with its Destinations: its bytes as `bytes` turns them (per second
+/// at a Moment, as they are over a stretch), under the names `received` and `sent`.
+fn program_row(net: &Net, p: &ProgramTraffic, bytes: impl Fn(u64) -> u64, [received, sent]: [&str; 2]) -> Value {
+    let destinations: Vec<Value> = p
+        .destinations
+        .iter()
+        .map(|d| {
+            json!({
+                "address": d.address.to_string(), "name": net.destination_name(d.address).as_deref(),
+                received: bytes(d.received), sent: bytes(d.sent),
+            })
+        })
+        .collect();
+    json!({
+        "program": &*p.program, "owner": p.owner.as_deref(),
+        received: bytes(p.received), sent: bytes(p.sent), "destinations": destinations,
+    })
 }
 
 /// Why nothing was recorded at the Moment `at` asks for.
