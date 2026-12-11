@@ -17,7 +17,7 @@ mod duplicates;
 mod network;
 mod overview;
 mod performance;
-mod settings;
+pub mod settings;
 mod work;
 
 /// A page as the shell knows it.

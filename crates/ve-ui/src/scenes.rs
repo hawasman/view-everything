@@ -37,7 +37,10 @@ pub const SCENES: &[Scene] = &[
     ("network", |s| on(s, Page::Network)),
     ("apps", |s| on(s, Page::Apps)),
     ("work", |s| on(s, Page::Work)),
-    ("settings", |s| on(s, Page::Settings)),
+    ("settings", |s| {
+        on(s, Page::Settings);
+        crate::pages::settings::scene(s);
+    }),
     ("syncing", |s| {
         on(s, Page::Overview);
         s.reading.stage = Stage::Syncing {

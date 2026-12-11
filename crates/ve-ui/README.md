@@ -35,6 +35,12 @@ In the UI sandbox (see `AGENTS.md`), `VE_BIN=rune` runs this binary and `ui NAME
   Timeline dock, status strip.
 - `pages/`: one module per page, and the registry.
 - `theme.rs`, `widgets.rs`: the tokens and the shared parts every page draws with.
+- `controls/`: the window's own controls, from the theme's tokens only: switch, segmented
+  control, select and its menu, dialog, labelled text field. Whether a menu or dialog is open is
+  the page's state; the page draws it at its root (inside a scroll area it would be clipped). A
+  dialog is modal: it takes focus, the window behind is inert, Esc or a press outside closes it.
+- `remote_form/`: the Remote dialog's fields, one form per Remote kind (SSH, S3, FTP, WebDAV,
+  Azure), over `ve_ui_model::remote_form`'s models.
 
 ## Adding a page
 
