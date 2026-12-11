@@ -33,7 +33,10 @@ pub const SCENES: &[Scene] = &[
         on(s, Page::Overview);
         crate::pages::overview::scene(s);
     }),
-    ("browse", |s| on(s, Page::Browse)),
+    ("browse", |s| {
+        on(s, Page::Browse);
+        crate::pages::browse::scene(s);
+    }),
     ("cleaner", |s| on(s, Page::Cleaner)),
     ("duplicates", |s| on(s, Page::Duplicates)),
     ("performance", |s| on(s, Page::Performance)),

@@ -14,7 +14,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
-use rune::{El, GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, Tx, Waker, col, el, memo, row, text};
+use rune::{El, GrowthSpec, Key, KeyEvent, Mods, PointerPress, ScrollSpec, Tx, Waker, col, el, memo, row, text};
 use ve_engine::ui::Selection as Inspected;
 
 use crate::state::State;
@@ -38,7 +38,8 @@ fn cells_per_frame() -> usize {
 }
 
 /// Every table in the window, for [`poll`]. A page with a table adds one line here.
-const TABLES: &[fn(&mut State) -> Option<&mut Table>] = &[|s| s.table_demo.as_mut()];
+const TABLES: &[fn(&mut State) -> Option<&mut Table>] =
+    &[|s| s.table_demo.as_mut(), |s| s.browse.tree.as_mut(), |s| s.browse.flat.as_mut()];
 
 /// How a page reaches its table from the window's state, in handlers.
 pub type Get = fn(&State) -> Option<&Table>;
@@ -68,6 +69,32 @@ pub trait Rows: Send + Sync + 'static {
     fn sorted(&self, col: usize, descending: bool) -> Vec<u32>;
     /// What the Inspector shows for row `id`.
     fn inspect(&self, id: u32) -> Inspected;
+    /// Where row `id` sits in a tree, for a list that is one (Browse's tree): its Name cell is
+    /// indented `depth` steps and, for a folder, has a chevron that runs [`Hooks::toggle`].
+    fn lead(&self, _id: u32) -> Option<Lead> {
+        None
+    }
+}
+
+/// A tree row's place: how deep it is, and whether it is a folder that is open (`Some(true)`),
+/// closed (`Some(false)`), or neither (`None`: nothing to open).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lead {
+    pub depth: u16,
+    pub open: Option<bool>,
+}
+
+/// What a page does with a row beyond selecting it; each is optional, and a table without any
+/// behaves as before.
+#[derive(Clone, Copy, Default)]
+pub struct Hooks {
+    /// A right-click (or the Menu key) on row `id`, at a point in window points: the row is
+    /// selected first unless it already was; the page opens its context menu there.
+    pub secondary: Option<fn(&mut State, u32, PointerPress, &mut Tx)>,
+    /// A double-click on row `id`, or Enter on the cursor's row.
+    pub activate: Option<fn(&mut State, u32, &mut Tx)>,
+    /// A press on a tree row's chevron, or Right/Left on the cursor's closed/open folder.
+    pub toggle: Option<fn(&mut State, u32)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +148,7 @@ pub struct Table {
     budget: Cell<usize>,
     /// Positions built as placeholders this frame, built in full on the next.
     deferred: RefCell<Vec<usize>>,
+    hooks: Hooks,
 }
 
 impl Table {
@@ -140,6 +168,7 @@ impl Table {
             shown: None,
             budget: Cell::new(cells_per_frame()),
             deferred: RefCell::new(Vec::new()),
+            hooks: Hooks::default(),
         }
     }
 
@@ -221,6 +250,38 @@ impl Table {
         self.sel.clear();
         self.shown = None;
     }
+
+    /// The table with `hooks` for its rows.
+    pub fn with_hooks(mut self, hooks: Hooks) -> Table {
+        self.hooks = hooks;
+        self
+    }
+
+    /// Shows the rows as already ordered by `by` (a page that built them in that order), so the
+    /// header draws its arrow without sorting again.
+    pub fn mark_sorted(&mut self, by: Sort) {
+        self.sort = Some(by);
+    }
+
+    /// Selects `ids` (those still in the table), with the cursor on `cursor` when given and
+    /// selected: how a page keeps its selection across new rows. Returns the cursor's row key.
+    pub fn select_ids(&mut self, ids: impl IntoIterator<Item = u32>, cursor: Option<u32>) -> Option<String> {
+        self.sel.clear();
+        let len = self.len() as u32;
+        for id in ids.into_iter().filter(|&id| id < len) {
+            self.sel.toggle(&self.order, self.order.pos_of[id as usize] as usize);
+        }
+        let pos = cursor
+            .filter(|&id| id < len && self.sel.is_selected(id))
+            .map(|id| self.order.pos_of[id as usize] as usize)?;
+        self.sel.move_cursor(pos);
+        Some(self.row_key(pos))
+    }
+
+    /// The id of the cursor's row.
+    pub fn cursor_id(&self) -> Option<u32> {
+        self.sel.cursor().and_then(|pos| self.order.rows.get(pos).copied())
+    }
 }
 
 static WAKER: OnceLock<Waker> = OnceLock::new();
@@ -274,6 +335,49 @@ fn change<R>(s: &mut State, get_mut: GetMut, f: impl FnOnce(&mut Table) -> R) ->
     });
     s.selection = inspected;
     out
+}
+
+/// Puts the cursor row of the table `get_mut` reaches in the Inspector, as a click would: for a
+/// page that selected rows itself ([`Table::select_ids`]).
+pub fn inspect_cursor(s: &mut State, get_mut: GetMut) {
+    change(s, get_mut, |_| ());
+}
+
+/// A row's [`Hooks`]: the right-click selects it (unless it already is) and hands it to the
+/// page; a double-click activates it.
+fn row_hooks(hooks: Hooks, mut r: El, id: u32, key: &'static str, get_mut: GetMut) -> El {
+    if let Some(secondary) = hooks.secondary {
+        r = r.on_secondary_press(move |s: &mut State, at: PointerPress, tx: &mut Tx| {
+            change(s, get_mut, |t| {
+                if !t.sel.is_selected(id) {
+                    t.click(id, Mods::default());
+                }
+            });
+            tx.focus(key, false);
+            secondary(s, id, at, tx);
+        });
+    }
+    if let Some(activate) = hooks.activate {
+        r = r.on_double_press(move |s: &mut State, tx: &mut Tx| activate(s, id, tx));
+    }
+    r
+}
+
+/// A key the table's own keys left: Enter activates the cursor's row, Right opens its closed
+/// folder and Left closes its open one.
+fn hook_key(s: &mut State, get_mut: GetMut, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(t) = get_mut(s) else { return false };
+    let (hooks, Some(id)) = (t.hooks, t.cursor_id().filter(|&id| t.sel.is_selected(id))) else {
+        return false;
+    };
+    let open = t.rows.lead(id).and_then(|l| l.open);
+    match (&ev.key, hooks.activate, hooks.toggle) {
+        (Key::Enter, Some(activate), _) => activate(s, id, tx),
+        (Key::Right, _, Some(toggle)) if open == Some(false) => toggle(s, id),
+        (Key::Left, _, Some(toggle)) if open == Some(true) => toggle(s, id),
+        _ => return false,
+    }
+    true
 }
 
 impl Table {
@@ -425,7 +529,7 @@ pub fn view(s: &State, get: Get, get_mut: GetMut, p: &Palette) -> El {
                 other => other.with(None),
             });
             match result {
-                Some((KeyResult::Ignored, _)) | None => false,
+                Some((KeyResult::Ignored, _)) | None => hook_key(s, get_mut, ev, tx),
                 Some((_, into_view)) => {
                     if let Some(row) = into_view {
                         tx.scroll_into_view(row);
@@ -568,6 +672,7 @@ fn build_row(t: &Table, pos: usize, get_mut: GetMut, p: &Palette) -> El {
                 tx.focus(key, false);
             })
             .focusable(false);
+        r = row_hooks(t.hooks, r, id, key, get_mut);
         r = if selected { r.fill(p.active) } else { r.hover(p.raised) };
         if cursor {
             r = r.border(1.0, p.muted);
@@ -598,6 +703,10 @@ fn row_cells(t: &Table, pos: usize, id: u32, p: &Palette) -> El {
             .color(if i == 0 { p.text } else { p.muted })
             .single_line()
             .truncate();
+        let words = match (i, t.rows.lead(id)) {
+            (0, Some(lead)) => lead_cell(format!("{}/toggle/{id}", t.key), lead, id, t.hooks.toggle, words, p),
+            _ => words,
+        };
         if !c.end {
             return cells.child(sized(words, c));
         }
@@ -616,6 +725,39 @@ fn row_cells(t: &Table, pos: usize, id: u32, p: &Palette) -> El {
             .child(el().w(fill).h(theme::TIGHT).radius(theme::TIGHT / 2.0).fill(p.accent));
         cells.child(col().w(w).gap(theme::TIGHT).child(words).child(track))
     })
+}
+
+/// Steps a tree row's Name is indented by, per level of depth.
+const INDENT: f32 = 16.0;
+
+/// A tree row's Name cell: indented by its depth, a chevron for a folder (pressing it runs
+/// `toggle`), then the name.
+fn lead_cell(key: String, lead: Lead, id: u32, toggle: Option<fn(&mut State, u32)>, words: El, p: &Palette) -> El {
+    let glyph = match lead.open {
+        Some(true) => "▾",
+        Some(false) => "▸",
+        None => "",
+    };
+    let mut chevron = row()
+        .key(key)
+        .w(INDENT)
+        .h_full()
+        .center()
+        .child(text(glyph).font(theme::SMALL).color(p.muted).a11y_hidden());
+    if let (Some(toggle), Some(open)) = (toggle, lead.open) {
+        chevron = chevron
+            .role("button")
+            .label(if open { "Close folder" } else { "Open folder" })
+            .on_press(move |s: &mut State| toggle(s, id));
+    }
+    row()
+        .min_w(0.0)
+        .h_full()
+        .center_y()
+        .pl(f32::from(lead.depth) * INDENT)
+        .gap(theme::TIGHT)
+        .child(chevron)
+        .child(words.shrink())
 }
 
 /// `n` with thousands separators.

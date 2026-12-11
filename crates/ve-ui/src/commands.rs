@@ -141,11 +141,18 @@ pub fn status(s: &State) -> Status {
         page: s.page,
         query: s.query.text.clone(),
         selection: s.selection.clone(),
-        // The Browse list arrives with #90; until then nothing selects Entries.
-        selected_entries: 0,
+        // The list Browse shows.
+        selected_entries: match s.page {
+            Page::Browse => s.browse.shown().map_or(0, |t| t.selection().count()),
+            _ => 0,
+        },
         moment: s.moment,
-        // The shell opens no dialogs yet.
-        dialogs: Vec::new(),
+        dialogs: s
+            .actions
+            .open_dialogs()
+            .into_iter()
+            .chain(s.browse.saved.as_ref().map(|_| "Saved Queries".to_owned()))
+            .collect(),
         errors,
     }
 }

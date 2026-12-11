@@ -11,7 +11,7 @@ use crate::state::State;
 use crate::theme::Palette;
 
 mod apps;
-mod browse;
+pub mod browse;
 mod cleaner;
 mod duplicates;
 mod network;
@@ -37,6 +37,12 @@ pub struct PageDef {
     pub shown: fn(&State) -> bool,
     /// Draws the page's area.
     pub view: fn(&State, &mut Cx<State>, &Palette) -> El,
+    /// The Inspector's facts (label, value) of what it shows from this page, under its id.
+    #[allow(clippy::type_complexity)]
+    pub facts: Option<fn(&State) -> Vec<(String, String)>>,
+    /// The page's lane in the Timeline dock.
+    #[allow(dead_code)] // The dock draws it once a page has one (w5-system's Wave).
+    pub lane: Option<fn(&State, &Palette) -> El>,
 }
 
 impl PageDef {
