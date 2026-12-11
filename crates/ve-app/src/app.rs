@@ -128,6 +128,9 @@ const TREEMAP_WIDTH: f32 = 360.;
 /// open Filters so the Treemap keeps room.
 const LIST_MIN_WIDTH: f32 = 448.;
 const LIST_MIN_WIDTH_BESIDE_FILTERS: f32 = 400.;
+/// What this window answers `ve ui span` and `select program` with: the Span and Programs are
+/// only in the new window (crates/ve-ui).
+const NO_SPAN: &str = "this window has no Span or Program list; the new window (view-everything-rune) does";
 
 /// How the Explorer looked when its window closed to the tray; a reopened window starts there.
 /// The Query itself is the Engine's ([`ve_engine::Shared::query`]).
@@ -2890,6 +2893,7 @@ impl Shell {
             Command::Query(text) => self.set_query_text(&text, window, cx),
             Command::Select(target) => self.select(target, window, cx)?,
             Command::Moment(moment) => self.set_moment(moment, cx),
+            Command::Span(_) => return Err(NO_SPAN.to_owned()),
             Command::Status => {}
         }
         Ok(())
@@ -2937,6 +2941,7 @@ impl Shell {
                 self.inspect_process(id, cx);
                 self.show_process_on_performance(id, cx);
             }
+            Target::Program(_) => return Err(NO_SPAN.to_owned()),
         }
         cx.notify();
         Ok(())
@@ -2956,6 +2961,7 @@ impl Shell {
             selection,
             selected_entries: self.selected_entries(cx).len(),
             moment: self.moment,
+            span: None,
             dialogs: dialog.into_iter().map(str::to_owned).collect(),
             errors,
         }

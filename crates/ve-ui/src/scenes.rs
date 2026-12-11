@@ -49,7 +49,10 @@ pub const SCENES: &[Scene] = &[
         on(s, Page::Performance);
         crate::pages::performance::scene(s);
     }),
-    ("network", |s| on(s, Page::Network)),
+    ("network", |s| {
+        on(s, Page::Network);
+        crate::pages::network::scene(s);
+    }),
     ("apps", |s| {
         on(s, Page::Apps);
         crate::pages::apps::scene(s);

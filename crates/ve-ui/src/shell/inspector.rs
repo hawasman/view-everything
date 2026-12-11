@@ -38,10 +38,14 @@ pub fn view(s: &State, p: &Palette) -> El {
             move |s: &mut State, _: &mut Tx| crate::actions::show_in_browse(s, path.clone()),
         ));
     }
-    // What the page that put it here knows of it, scrolling when it is long (a command line).
-    let Some(facts) = pages::def(s.page).facts else {
+    // What the page that put it here knows of it, scrolling when it is long (a command line),
+    // then what else the page draws of it.
+    let def = pages::def(s.page);
+    let more = def.inspector_body.map(|draw| draw(s, p));
+    let facts = def.facts.map_or_else(Vec::new, |facts| facts(s));
+    if facts.is_empty() && more.is_none() {
         return panel;
-    };
+    }
     let mut list = col()
         .key("inspector/facts")
         .w_full()
@@ -49,7 +53,7 @@ pub fn view(s: &State, p: &Palette) -> El {
         .min_h(0.0)
         .gap(theme::GAP)
         .scroll(ScrollSpec::default());
-    for (i, (label, value)) in facts(s).into_iter().enumerate() {
+    for (i, (label, value)) in facts.into_iter().enumerate() {
         list = list.child(
             col()
                 .key(format!("inspector/fact/{i}"))
@@ -59,7 +63,10 @@ pub fn view(s: &State, p: &Palette) -> El {
                 .child(text(breakable(&value)).font(theme::BODY).color(p.text).wrap()),
         );
     }
-    panel.child(list)
+    match more {
+        Some(more) => panel.child(list.child(more)),
+        None => panel.child(list),
+    }
 }
 
 /// `value` with a line break allowed after each `/`, `=` and `,`: Rune's text wraps only where
