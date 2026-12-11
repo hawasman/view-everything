@@ -1,11 +1,14 @@
-//! The tray icon (ADR-0012, from spike #84): primary click or Open shows the window, Quit quits.
+//! The tray icon (ADR-0012, from spike #84): primary click or Open shows the window, Launcher
+//! opens the Launcher (or closes it when open), Quit quits.
 //! Built before `App::run` and kept alive for as long as the app runs.
 
 use rune::{AppHandle, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
 
+use crate::launcher::{self, Launcher};
 use crate::state::State;
 
 const OPEN: &str = "open";
+const LAUNCHER: &str = "launcher";
 const QUIT: &str = "quit";
 
 fn menu() -> Vec<TrayItem> {
@@ -13,6 +16,11 @@ fn menu() -> Vec<TrayItem> {
         TrayItem::Action {
             id: OPEN.into(),
             label: "Open View Everything".into(),
+            enabled: true,
+        },
+        TrayItem::Action {
+            id: LAUNCHER.into(),
+            label: "Launcher".into(),
             enabled: true,
         },
         TrayItem::Separator,
@@ -38,21 +46,22 @@ fn icon() -> TrayIcon {
     TrayIcon::rgba(side, side, px)
 }
 
-fn on_event(event: TrayEvent, app: &AppHandle<State>) {
+fn on_event(event: TrayEvent, app: &AppHandle<State>, launcher: &AppHandle<Launcher>) {
     match event {
         // A Wayland tray host hands over an activation token, so the window may take focus.
         TrayEvent::Activate { token: Some(token) } => app.activate(token),
         TrayEvent::Activate { token: None } => app.open(),
         TrayEvent::Menu(id) if id == OPEN => app.open(),
+        TrayEvent::Menu(id) if id == LAUNCHER => launcher::toggle(launcher),
         TrayEvent::Menu(id) if id == QUIT => app.quit(),
         _ => {}
     }
 }
 
 /// The tray icon, or why there is none (no tray host, a headless run).
-pub fn start(app: AppHandle<State>) -> Result<Tray, String> {
+pub fn start(app: AppHandle<State>, launcher: AppHandle<Launcher>) -> Result<Tray, String> {
     let spec = TraySpec::new(ve_ui_model::APP_ID, ve_ui_model::APP_NAME, icon())
         .tooltip(ve_ui_model::APP_NAME)
         .menu(menu());
-    Tray::new(spec, move |e| on_event(e, &app)).map_err(|e| e.to_string())
+    Tray::new(spec, move |e| on_event(e, &app, &launcher)).map_err(|e| e.to_string())
 }
