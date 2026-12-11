@@ -122,6 +122,10 @@ the shell's: ask before changing it.
 - **The look** (ADR-0015, `achromatic-ledger`): no colour on chrome; one `primary` button per
   screen; grey secondaries; `accent` (teal) is the one data hue (bars, progress, a running dot);
   `warning` only on what needs a look; no gradients, no shadows at rest.
+- **Category colours:** what is split by Category (the Overview's Location bars and Categories,
+  the Treemap, Browse) takes `Palette::category(Category)`, one hue per Category in
+  `Category::ALL` order; on a Location's bar `unindexed` is Unindexed Space and `free` is Free
+  (also the track any bar fills). They are data hues, never chrome.
 - **Type:** five sizes only: `TITLE` 24, `SECTION` 16, `KPI` 30, `BODY` 14, `SMALL` 12
   (`BODY_STRONG` is `BODY` at weight 500).
 - **Spacing:** one gap between siblings, `GAP` 12; `INNER` 8 inside one control or item,

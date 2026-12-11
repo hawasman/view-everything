@@ -15,7 +15,7 @@ mod browse;
 mod cleaner;
 mod duplicates;
 mod network;
-mod overview;
+pub mod overview;
 mod performance;
 pub mod settings;
 mod work;

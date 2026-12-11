@@ -29,6 +29,8 @@ pub struct State {
     pub engine: Option<Arc<Engine>>,
     /// The `table` scene's 200,000 rows (`table::demo`); `None` everywhere else.
     pub table_demo: Option<crate::table::Table>,
+    /// The Overview's reading and its Recently modified Query editor.
+    pub overview: crate::pages::overview::OverviewState,
 }
 
 impl Default for State {
@@ -45,6 +47,7 @@ impl Default for State {
             startup_problems: Vec::new(),
             engine: None,
             table_demo: None,
+            overview: Default::default(),
         }
     }
 }
