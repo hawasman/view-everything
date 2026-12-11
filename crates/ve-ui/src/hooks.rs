@@ -17,6 +17,7 @@ pub fn setup(_: &mut State, waker: Waker) {
 /// At the start of every frame. Returns whether state changed.
 pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
     crate::pages::cleaner::poll(s);
+    crate::pages::duplicates::poll(s);
     let actions = crate::actions::poll(s);
     let browse = crate::pages::browse::poll(s, tx);
     let pages = crate::pages::performance::poll(s) | crate::pages::apps::poll(s);

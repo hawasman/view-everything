@@ -40,6 +40,8 @@ pub struct State {
     pub apps: crate::pages::apps::AppsState,
     /// The Cleaner's Cleanables, Cleanup Plan and table.
     pub cleaner: crate::pages::cleaner::CleanerState,
+    /// The Duplicates arranged by folder, their table and the side kept of each.
+    pub duplicates: crate::pages::duplicates::DuplicatesState,
 }
 
 impl Default for State {
@@ -62,6 +64,7 @@ impl Default for State {
             performance: Default::default(),
             apps: Default::default(),
             cleaner: Default::default(),
+            duplicates: Default::default(),
         }
     }
 }
