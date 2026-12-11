@@ -330,15 +330,14 @@ fn apply_shortcut(s: &mut State, enter: bool, tx: &mut Tx) {
     }
 }
 
-/// Registers `canonical` as the Launcher's global shortcut with the desktop. The one place
-/// Settings calls into the Launcher: `crate::launcher::apply_shortcut` (#102), which keeps the
-/// desktop's answer in State, is wired here when #102 and #103 are merged; until then the saved
-/// shortcut applies the next time the app starts.
+/// Registers `canonical` as the Launcher's global shortcut with the desktop. A no-op until #104
+/// rebinds the running Launcher (`crate::launcher::shortcut::bind` binds only at startup), so
+/// the saved shortcut applies the next time the app starts, as [`launcher_status`] says.
 fn apply_launcher_shortcut(_: &mut State, _canonical: &str) {}
 
 /// What the Launcher section says about the saved shortcut.
 fn launcher_status(shortcut: &str) -> String {
-    format!("{shortcut} opens the Launcher from any app; a change applies the next time the app starts")
+    format!("{shortcut} is saved as the Launcher's shortcut; a change applies the next time the app starts")
 }
 
 /// The Updates section: the daily-check switch, Check now and what the last check found.

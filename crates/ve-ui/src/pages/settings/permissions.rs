@@ -1,7 +1,7 @@
 //! The Permissions section: agents' requests waiting for approval, then every Permission granted,
 //! when, and a switch that revokes it. Every kind the Engine holds is listed (the Live updates
-//! and Traffic helpers, start at login, an agent's reading and Proposals per Module, and any
-//! kind added later), each with what revoking it undoes.
+//! and Traffic helpers, the Requested names monitor, start at login, an agent's reading and
+//! Proposals per Module, and any kind added later), each with what revoking it undoes.
 
 use rune::{El, Tx, col, el, row, text};
 use ve_engine::permissions::{Kind, Permission};

@@ -327,7 +327,8 @@ impl RemoteForms {
                                     p,
                                 )
                                 .grow(0.0)
-                                .w(PORT_W),
+                                .w(PORT_W)
+                                .min_w(PORT_W),
                             ),
                     )
                     .child(pair(

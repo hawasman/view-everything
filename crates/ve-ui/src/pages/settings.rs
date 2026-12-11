@@ -597,6 +597,7 @@ pub fn scene(s: &mut State) {
         permissions: vec![
             granted(Kind::LiveHelper, Kind::LiveHelper.subject(), None),
             granted(Kind::NetTrace, Kind::NetTrace.subject(), None),
+            granted(Kind::ResolverMonitor, Kind::ResolverMonitor.subject(), None),
             granted(Kind::StartAtLogin, Kind::StartAtLogin.subject(), None),
             granted(Kind::Agent, "claude", Some("Files")),
             granted(Kind::AgentProposals, "claude", Some("Files")),
