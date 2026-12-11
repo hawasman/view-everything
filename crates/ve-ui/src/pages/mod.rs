@@ -46,7 +46,7 @@ pub struct PageDef {
     #[allow(clippy::type_complexity)]
     pub facts: Option<fn(&State) -> Vec<(String, String)>>,
     /// What the Inspector draws under the facts for what this page put there (Network: a
-    /// Program's graph and Destinations); `None` draws nothing more.
+    /// Program's graph and Destinations; Duplicates' Keep); `None` draws nothing more.
     pub inspector_body: Option<fn(&State, &Palette) -> El>,
 }
 

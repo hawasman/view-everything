@@ -919,29 +919,17 @@ fn dialog(st: &CleanerState, confirm: Confirm, window: (f32, f32), p: &Palette) 
             )
         }
     };
-    let footer = row()
-        .w_full()
-        .gap(theme::INNER)
-        .child(el().grow(1.0))
-        .child(widgets::button(
-            "cleaner/confirm/cancel",
-            "Cancel",
-            Button::Secondary,
-            false,
-            p,
-            |s: &mut State, _: &mut Tx| s.cleaner.confirm = None,
-        ))
-        .child(widgets::button(
-            "cleaner/confirm/ok",
-            ok,
-            Button::Primary,
-            false,
-            p,
-            move |s: &mut State, _: &mut Tx| {
-                s.cleaner.confirm = None;
-                clean(s, confirm == Confirm::Admin);
-            },
-        ));
+    let footer = controls::confirm_footer(
+        "cleaner/confirm",
+        ok,
+        false,
+        p,
+        |s: &mut State, _: &mut Tx| s.cleaner.confirm = None,
+        move |s: &mut State, _: &mut Tx| {
+            s.cleaner.confirm = None;
+            clean(s, confirm == Confirm::Admin);
+        },
+    );
     controls::dialog("cleaner/confirm", title, body, footer, window, p, |s: &mut State| {
         s.cleaner.confirm = None
     })

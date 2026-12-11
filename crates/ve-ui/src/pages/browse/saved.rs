@@ -191,10 +191,11 @@ impl SavedDialog {
             )
             .child(save)
             .child(hint);
-        let footer = row().w_full().justify_end().child(widgets::button(
+        let footer = row().w_full().justify_end().child(controls::dialog_button(
             "browse/saved/close",
             "Close",
             Kind::Secondary,
+            false,
             false,
             p,
             |s: &mut State, _: &mut Tx| close(s),
