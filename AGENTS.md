@@ -51,6 +51,7 @@ crates/ve-ui/snap-all.sh /tmp/NAME/snaps                  # every page, light an
 
 - Headless runs (`--snap`, `--tree`) start no Engine: each page has a scene (`--list-scenes`) with fixed numbers. The sandbox runs the real Engine.
 - `VE_FRAME_TRACE=<ms>` prints `frame-trace: Shell/<page> took N ms` for each slower frame (update plus encode on the UI thread).
+- Network's marks come from the per-minute rollups on disk, which a fresh sandbox has none of. `target/release/ve ui fixture-traffic $XDG_RUNTIME_DIR/ve-ui-sandbox/NAME/xdg/data/view-everything/timeline` writes a day of fixture Traffic (a spike three hours ago by `/usr/bin/steam`, a new Program `/usr/bin/rsync`, a new Destination of firefox); run it after `start`, then `ui NAME open network` and `ui NAME span <FROM> <TO>` (or `span clear`).
 - The sandbox runs one app per socket: a second launch of either binary only asks the running one to show its window.
 
 ## Domain language

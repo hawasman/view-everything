@@ -9,6 +9,7 @@
 use rune::{Align, Color, El, Side, TextEdit, Tx, col, el, row, text, text_input};
 
 use crate::theme::{self, Palette};
+use crate::widgets::{self, Kind};
 
 /// A switch's track.
 const SWITCH_W: f32 = 36.0;
@@ -261,9 +262,11 @@ pub fn labelled(label: &str, field: El, p: &Palette) -> El {
 }
 
 /// A dialog keyed `key` titled `title` over a scrim on the whole window (`window`, from
-/// `Cx::window_size`): `body`, then `footer` (its buttons, right-aligned). It is modal: it takes focus, the window behind is inert, and Esc
-/// runs `on_close` (the shell's Esc does nothing while the Settings page shows no Query or
-/// Inspector), as does a press outside it.
+/// `Cx::window_size`): `body`, then `footer` (its buttons, right-aligned: [`dialog_button`]s, or
+/// a [`confirm_footer`]). It is modal: it takes focus, the window behind is inert (the window's
+/// own keys too: `keys::capture` passes every key on while one is open), Esc runs `on_close`, as
+/// does a press outside it. Tab moves between its buttons, Space presses the focused one, and
+/// Return presses the default one.
 pub fn dialog<S: 'static>(
     key: &str,
     title: &str,
@@ -296,4 +299,50 @@ pub fn dialog<S: 'static>(
                 .child(body)
                 .child(footer),
         )
+}
+
+/// A dialog's button: [`widgets::button`] that Tab reaches and Space presses. `default`: Return
+/// presses it wherever focus is in the dialog (Rune's `default_button`).
+pub fn dialog_button<S: 'static>(
+    key: &str,
+    label: &str,
+    kind: Kind,
+    disabled: bool,
+    default: bool,
+    p: &Palette,
+    on_press: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    let b = widgets::button(key, label, kind, disabled, p, on_press);
+    match (disabled, default) {
+        (true, _) => b,
+        (false, true) => b.focusable(true).default_button(),
+        (false, false) => b.focusable(true),
+    }
+}
+
+/// A confirmation's footer: Cancel (keyed `KEY/cancel`, running `on_cancel`) and the default
+/// button `ok` (keyed `KEY/ok`, running `on_ok`; Return presses it). Every confirmation uses it, so
+/// they all take the same keys.
+pub fn confirm_footer<S: 'static>(
+    key: &str,
+    ok: &str,
+    ok_disabled: bool,
+    p: &Palette,
+    on_cancel: impl Fn(&mut S, &mut Tx) + 'static,
+    on_ok: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    row()
+        .w_full()
+        .gap(theme::INNER)
+        .justify_end()
+        .child(dialog_button(
+            &format!("{key}/cancel"),
+            "Cancel",
+            Kind::Secondary,
+            false,
+            false,
+            p,
+            on_cancel,
+        ))
+        .child(dialog_button(&format!("{key}/ok"), ok, Kind::Primary, ok_disabled, true, p, on_ok))
 }

@@ -307,3 +307,15 @@ fn new_rows_are_sorted_again_by_the_table_sort() {
     }
     assert_eq!(t.order.rows, [2, 1, 0]);
 }
+
+#[test]
+fn deep_tree_rows_are_indented_less_so_their_names_keep_room() {
+    assert_eq!(super::indent(0), 0.0);
+    assert_eq!(super::indent(3), 3.0 * super::INDENT);
+    // Every level still steps right, by less past the third, and never past a bound.
+    for d in 1..40u16 {
+        assert!(super::indent(d) >= super::indent(d - 1));
+    }
+    assert!(super::indent(8) < super::indent(3) + 5.0 * super::INDENT);
+    assert_eq!(super::indent(100), super::indent(15));
+}

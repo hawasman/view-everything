@@ -18,6 +18,8 @@
 
 #[cfg(target_os = "linux")]
 mod diag;
+pub mod fixture;
+mod graph;
 pub mod helper;
 mod linux;
 pub mod marks;
@@ -176,6 +178,8 @@ pub struct Net {
     minutes: Mutex<Option<MinuteCache>>,
     /// The rollups folded for the marks ([`Net::spikes`], [`Net::new_marks`]).
     marks: Mutex<marks::Marks>,
+    /// The rollups last read for [`Net::graph`].
+    graph: graph::GraphCache,
 }
 
 /// A spike (see [`marks`]): a run of minutes that moved more than the week's 99th percentile
@@ -227,6 +231,7 @@ impl Net {
             requested: Arc::default(),
             monitor: Mutex::new(None),
             minutes: Mutex::new(None),
+            graph: graph::GraphCache::default(),
         }
     }
 

@@ -559,6 +559,15 @@ mod tests {
     }
 
     #[test]
+    fn an_unset_launcher_shortcut_takes_the_new_default_and_a_saved_alt_space_stays() {
+        let unset = Settings::from_toml("refresh_minutes = 30\n").unwrap();
+        assert_eq!(unset.launcher_shortcut, crate::hotkey::DEFAULT);
+        assert_ne!(crate::hotkey::DEFAULT, "Alt+Space", "KRunner's on KDE");
+        let saved = Settings::from_toml("launcher_shortcut = \"Alt+Space\"\n").unwrap();
+        assert_eq!(saved.launcher_shortcut, "Alt+Space");
+    }
+
+    #[test]
     fn an_old_file_s_helper_and_start_at_login_become_permissions_granted_before_this_version() {
         let old = "live_helper = true\nstart_at_login = true\nkeep_in_tray = true\n";
         let s = Settings::from_toml(old).unwrap();

@@ -20,7 +20,14 @@ pub fn run(s: &mut State, command: Command) -> Result<(), String> {
             query_changed(s);
         }
         Command::Select(target) => select(s, target)?,
-        Command::Moment(moment) => s.moment = moment,
+        Command::Moment(moment) => {
+            // Back to Live ends the Span too.
+            if moment == Moment::Live {
+                s.span = None;
+            }
+            s.moment = moment;
+        }
+        Command::Span(span) => s.span = span,
         Command::Status => {}
     }
     Ok(())
@@ -131,6 +138,7 @@ pub fn resolve(engine: &Engine, target: Target, moment: Moment) -> Result<(Page,
             };
             (Page::Performance, selection)
         }
+        Target::Program(path) => (Page::Network, pages::network::select_program(&path)),
     })
 }
 
@@ -147,21 +155,28 @@ pub fn status(s: &State) -> Status {
             _ => 0,
         },
         moment: s.moment,
-        dialogs: s
-            .actions
-            .open_dialogs()
-            .into_iter()
-            .chain(s.browse.saved.as_ref().map(|_| "Saved Queries".to_owned()))
-            .chain(s.cleaner.open_dialog().map(str::to_owned))
-            .chain(s.work.open_dialog().map(str::to_owned))
-            .collect(),
+        span: s.span,
+        dialogs: open_dialogs(s),
         errors,
     }
 }
 
-/// Whether the window shows Live.
+/// The dialogs and menus open in the window, as `ve ui status` names them.
+pub fn open_dialogs(s: &State) -> Vec<String> {
+    s.actions
+        .open_dialogs()
+        .into_iter()
+        .chain(s.browse.saved.as_ref().map(|_| "Saved Queries".to_owned()))
+        .chain(s.cleaner.open_dialog().map(str::to_owned))
+        .chain(s.work.open_dialog().map(str::to_owned))
+        .chain(s.network.open_dialog().map(str::to_owned))
+        .collect()
+}
+
+/// Whether the window shows Live: the Moment is, and no Span is set where one is read (Network;
+/// other pages ignore it).
 pub fn is_live(s: &State) -> bool {
-    s.moment == Moment::Live
+    s.moment == Moment::Live && (s.span.is_none() || s.page != Page::Network)
 }
 
 #[cfg(test)]
@@ -225,5 +240,26 @@ mod tests {
         run(&mut s, Command::Moment(Moment::At(5))).unwrap();
         assert!(!is_live(&s));
         assert_eq!(status(&s).moment, Moment::At(5));
+    }
+
+    #[test]
+    fn the_span_is_set_reported_and_back_to_live_clears_it() {
+        use ve_engine::ui::Span;
+        let mut s = State {
+            page: Page::Network,
+            ..State::default()
+        };
+        let span = Span { from: 100, to: 400 };
+        run(&mut s, Command::Span(Some(span))).unwrap();
+        assert!(!is_live(&s), "a Span is not Live");
+        assert_eq!(status(&s).span, Some(span));
+        assert_eq!(status(&s).to_json()["span"]["to"].as_i64(), Some(400));
+        run(&mut s, Command::Moment(Moment::At(200))).unwrap();
+        assert_eq!(s.span, Some(span), "moving the Moment keeps it");
+        run(&mut s, Command::Moment(Moment::Live)).unwrap();
+        assert_eq!((s.span, s.moment), (None, Moment::Live));
+        run(&mut s, Command::Span(Some(span))).unwrap();
+        run(&mut s, Command::Span(None)).unwrap();
+        assert!(is_live(&s));
     }
 }

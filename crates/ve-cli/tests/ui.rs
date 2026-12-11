@@ -66,6 +66,7 @@ fn window(seen: Arc<Mutex<Vec<ui::Command>>>) -> ui::Handler {
         selection: None,
         selected_entries: 0,
         moment: Moment::Live,
+        span: None,
         dialogs: Vec::new(),
         errors: Vec::new(),
     });
@@ -85,6 +86,7 @@ fn window(seen: Arc<Mutex<Vec<ui::Command>>>) -> ui::Handler {
             }
             ui::Command::Select(target) => return Err(format!("nothing to select for {target:?}")),
             ui::Command::Moment(moment) => status.moment = moment,
+            ui::Command::Span(span) => status.span = span,
             ui::Command::Status => {}
         }
         Ok(status.clone())
@@ -120,6 +122,7 @@ fn drives_the_open_window_through_the_socket() {
             "selection": { "kind": "Task", "id": "7", "name": "Sync Data" },
             "selected_entries": 0,
             "moment": 1_700_000_000,
+            "span": null,
             "dialogs": [],
             "errors": [],
         })

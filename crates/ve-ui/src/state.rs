@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rune::TextEdit;
 use ve_engine::timeline::Moment;
-use ve_engine::ui::{Page, Selection};
+use ve_engine::ui::{Page, Selection, Span};
 use ve_engine::{Engine, Phase};
 use ve_ui_model::settings::ThemeChoice;
 
@@ -19,6 +19,8 @@ pub struct State {
     /// What the Inspector shows.
     pub selection: Option<Selection>,
     pub moment: Moment,
+    /// The Span Network totals Traffic over (CONTEXT.md); other pages ignore it.
+    pub span: Option<Span>,
     pub theme: ThemeChoice,
     pub settings: crate::pages::settings::SettingsPage,
     /// The newest reading of the Engine.
@@ -44,6 +46,8 @@ pub struct State {
     pub duplicates: crate::pages::duplicates::DuplicatesState,
     /// Work's Tasks, Locations and Proposals.
     pub work: crate::pages::work::WorkState,
+    /// Network's range, reading, tables and dialog.
+    pub network: crate::pages::network::NetworkState,
 }
 
 impl Default for State {
@@ -54,6 +58,7 @@ impl Default for State {
             sent_query: String::new(),
             selection: None,
             moment: Moment::Live,
+            span: None,
             theme: ThemeChoice::System,
             settings: Default::default(),
             reading: Reading::default(),
@@ -68,6 +73,7 @@ impl Default for State {
             cleaner: Default::default(),
             duplicates: Default::default(),
             work: Default::default(),
+            network: Default::default(),
         }
     }
 }

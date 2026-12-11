@@ -44,6 +44,7 @@ pub const PAGE: PageDef = PageDef {
     view,
     lane: None,
     facts: Some(facts),
+    inspector_body: None,
 };
 
 /// How often the page is read again while it shows, and otherwise (for the rail).
@@ -703,26 +704,14 @@ fn dialog(confirm: &Confirm, window: (f32, f32), p: &Palette) -> El {
         .wrap()
         .font(theme::BODY)
         .color(p.text);
-    let footer = row()
-        .w_full()
-        .gap(theme::INNER)
-        .child(el().grow(1.0))
-        .child(widgets::button(
-            "work/confirm/cancel",
-            "Cancel",
-            Kind::Secondary,
-            false,
-            p,
-            |s: &mut State, _: &mut Tx| s.work.confirm = None,
-        ))
-        .child(widgets::button(
-            "work/confirm/ok",
-            ok,
-            Kind::Primary,
-            confirm.paths.is_empty(),
-            p,
-            |s: &mut State, _: &mut Tx| apply(s),
-        ));
+    let footer = controls::confirm_footer(
+        "work/confirm",
+        ok,
+        confirm.paths.is_empty(),
+        p,
+        |s: &mut State, _: &mut Tx| s.work.confirm = None,
+        |s: &mut State, _: &mut Tx| apply(s),
+    );
     controls::dialog("work/confirm", &title, body, footer, window, p, |s: &mut State| {
         s.work.confirm = None
     })
@@ -1063,6 +1052,50 @@ mod tests {
         assert_eq!(review.ticked, [true, true, true]);
         assert!(rt.find("work/review/apply").is_some());
         assert!(rt.find("work/proposed/r0").is_some(), "its rows are on the table");
+    }
+
+    /// The scene's Proposal, with Apply's confirmation open over it.
+    fn confirming(s: &mut State) {
+        scene_proposal(s);
+        let review = s.work.review.as_ref().expect("the scene opens a Proposal");
+        let check = Check {
+            proposal: review.proposal.clone(),
+            keep: review.proposal.rows.clone(),
+            dropped: Vec::new(),
+        };
+        s.work.confirm = Some(Confirm::new(check, review));
+    }
+
+    fn press(rt: &mut Runtime<State>, key: rune::Key, mods: rune::Mods) {
+        rt.key(rune::KeyEvent { key, mods });
+        rt.frame(1.0);
+    }
+
+    #[test]
+    fn the_confirmation_takes_the_keys_and_the_window_behind_is_inert() {
+        let ctrl = rune::Mods {
+            cmd: true,
+            ctrl: true,
+            ..rune::Mods::default()
+        };
+        let mut rt = runtime(confirming);
+        press(&mut rt, rune::Key::Command('1'), ctrl);
+        assert_eq!(rt.state.page, Page::Work, "Ctrl+1 waits while the dialog is open");
+        assert!(rt.state.work.confirm.is_some());
+        // Return presses the default button, Move to Trash, from wherever focus is.
+        press(&mut rt, rune::Key::Enter, rune::Mods::default());
+        assert!(rt.state.work.confirm.is_none(), "Return confirms");
+
+        let mut rt = runtime(confirming);
+        press(&mut rt, rune::Key::Escape, rune::Mods::default());
+        assert!(rt.state.work.confirm.is_none(), "Esc cancels");
+        assert!(rt.state.work.review.is_some(), "Esc closes the dialog only");
+
+        let mut rt = runtime(confirming);
+        press(&mut rt, rune::Key::Tab, rune::Mods::default());
+        assert!(rt.state.work.confirm.is_some(), "Tab moves focus only");
+        press(&mut rt, rune::Key::Text(" ".into()), rune::Mods::default());
+        assert!(rt.state.work.confirm.is_none(), "Space presses the focused button");
     }
 
     #[test]

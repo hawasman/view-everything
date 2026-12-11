@@ -1,6 +1,6 @@
 # Launcher
 
-The **Launcher** is a small window that finds files and folders in the Index, and installed programs, by name, from any app, without the main window. Press its shortcut (**Alt+Space** unless you changed it), type part of a name, and press Enter.
+The **Launcher** is a small window that finds files and folders in the Index, and installed programs, by name, from any app, without the main window. Press its shortcut (**Ctrl+Alt+Space** unless you changed it; **Shift+Cmd+Space** on macOS), type part of a name, and press Enter. It draws in the app's Light or Dark choice (**Settings → Theme**).
 
 | Key | Does |
 | --- | --- |
@@ -36,11 +36,12 @@ The Launcher belongs to the app's tray process, not to the main window. With **S
 
 ## Changing the shortcut
 
-**Settings → Launcher → Shortcut** takes modifiers and one key, such as `Alt+Space`, `Ctrl+Shift+K` or `F12`; press Enter to apply it. The line beneath says what came of it:
+**Settings → Launcher → Shortcut** takes modifiers and one key, such as `Ctrl+Alt+Space`, `Ctrl+Shift+K` or `F12`; press Enter to apply it. The default is not Alt+Space, which KDE gives KRunner, and GNOME and Windows the window menu; a shortcut you saved before stays as it is. The line beneath says what came of it:
 
-- **Alt+Space opens the Launcher from any app**: the shortcut is registered.
-- **Your desktop bound … to the Launcher**: on Wayland the desktop decides through its global shortcuts portal and may choose another key, or keep the one it bound before; change it in the desktop's shortcut settings.
-- **… is already taken by another program**, or another reason the desktop refused: the Launcher still opens from the tray menu, and you can bind the command `view-everything --launcher` to a key in your desktop's own shortcut settings.
+- **Ctrl+Alt+Space opens the Launcher from any app**: the desktop gave it to the Launcher (on KDE, its shortcut daemon says so).
+- **Asked your desktop for …**: on a Wayland desktop other than KDE the desktop does not say which key it gave; check its shortcut settings if the key does nothing.
+- **Your desktop keeps the Launcher's shortcut in its own settings**: on Wayland, once the desktop has stored a key for the Launcher it keeps it, so a change opens the desktop's shortcut settings (on KDE, System Settings → Shortcuts → View Everything) to set it there. The line follows when you come back to the window.
+- **KRunner already holds …** (or another program), or another reason the desktop refused: the Launcher still opens from the tray menu, and you can bind the command `view-everything --launcher` to a key in your desktop's own shortcut settings.
 
 On X11, Windows and macOS the app takes the key itself. On Wayland it asks the desktop through the GlobalShortcuts portal, which KDE Plasma offers; a desktop without it refuses. The portal knows the app by its id, `io.github.hawasman.view-everything`, and accepts it only when it finds the desktop file of that name, which the packages install; a build run without it (from source, or an AppImage your desktop integrated under another name) is refused with "An app id is required".
 

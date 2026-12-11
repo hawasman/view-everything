@@ -364,7 +364,12 @@ struct State {
     live_connections: Option<Arc<Connections>>,
     /// The newest Traffic, every Flow of it.
     live_traffic: Option<Arc<Traffic>>,
+    /// Whether the recorder records: `requested` or `window`.
     recording: bool,
+    /// What [`Perf::set_recording`] asked for (keep-in-tray, or ve-app's open window).
+    requested: bool,
+    /// A window holds recording on while open, whatever `requested` says ([`Perf::set_window`]).
+    window: bool,
     stopping: bool,
 }
 
@@ -413,6 +418,8 @@ impl Perf {
                     live_connections: None,
                     live_traffic: None,
                     recording: false,
+                    requested: false,
+                    window: false,
                     stopping: false,
                 }),
                 watched: AtomicBool::new(false),
@@ -441,11 +448,31 @@ impl Perf {
         perf
     }
 
-    /// Turns recording on or off. Off parks the recorder; the seconds until it is turned on
-    /// again are a gap.
+    /// Turns recording on or off. Off parks the recorder (unless a window holds it on, see
+    /// [`Perf::set_window`]); the seconds until it is turned on again are a gap.
     pub fn set_recording(&self, on: bool) {
+        self.update_recording(|state| state.requested = on);
+    }
+
+    /// Whether a window is open: while one is, the recorder records whatever
+    /// [`Perf::set_recording`] last said, so a Settings change that turns keep-in-tray off
+    /// does not stop the Live view of an open window (#155).
+    pub fn set_window(&self, open: bool) {
+        self.update_recording(|state| state.window = open);
+    }
+
+    /// Whether the recorder records now.
+    pub fn is_recording(&self) -> bool {
+        self.inner.state.lock().recording
+    }
+
+    /// Applies `change` and, when that turned recording on or off, wakes the recorder and
+    /// starts a new run. A change that leaves it as it was keeps the run going: no gap.
+    fn update_recording(&self, change: impl FnOnce(&mut State)) {
         {
             let mut state = self.inner.state.lock();
+            change(&mut state);
+            let on = state.requested || state.window;
             if state.recording == on {
                 return;
             }
@@ -917,3 +944,6 @@ impl Backend for NoBackend {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

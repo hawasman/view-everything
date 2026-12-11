@@ -11,7 +11,7 @@
 mod icons;
 mod shortcut;
 
-pub use shortcut::{Refusal, Status as ShortcutStatus, bind as bind_shortcut};
+pub use shortcut::{Refusal, Status as ShortcutStatus, bind as bind_shortcut, recheck as recheck_shortcut};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -161,6 +161,12 @@ pub fn window(theme: ThemeChoice, categories: CategoryMap, engine: Option<Arc<En
 /// Opens the Launcher, or closes it when it is open: the tray's and the engine socket's way in.
 pub fn toggle(launcher: &AppHandle<Launcher>) {
     launcher.update(toggle_here);
+}
+
+/// Draws the Launcher in the app's Light/Dark choice from now on, as Settings changes it.
+pub fn set_theme(s: &mut Launcher, choice: ThemeChoice, tx: &mut Tx) {
+    s.theme = choice;
+    tx.set_color_scheme(theme::scheme(choice));
 }
 
 /// [`toggle`] on the UI thread; the global shortcut's handler.

@@ -298,7 +298,7 @@ pub fn launcher(page: &SettingsPage, p: &Palette) -> El {
         .child(text("Shortcut").font(theme::BODY_STRONG).color(p.text))
         .child(wrapped(
             "settings/shortcut/about",
-            "Click the field and press the keys: modifiers and one key, e.g. Alt+Space or Ctrl+Shift+K. Esc keeps the old one.",
+            "Click the field and press the keys: modifiers and one key, e.g. Ctrl+Alt+Space or Ctrl+Shift+K. Esc keeps the old one.",
             p.muted,
         ))
         .child(row().w(SHORTCUT_W).child(controls::field_box(field, p)))
@@ -438,26 +438,39 @@ pub(super) fn launcher_status(status: &ShortcutStatus, p: &Palette) -> (String, 
     match status {
         ShortcutStatus::Pending => ("Asking the desktop for the shortcut…".to_owned(), p.muted),
         ShortcutStatus::Active(trigger) => (format!("{trigger} opens the Launcher from any app"), p.muted),
+        ShortcutStatus::Unconfirmed(trigger) => (
+            format!(
+                "Asked your desktop for {trigger}; it does not say which key it gave, so check its shortcut settings if {trigger} does nothing"
+            ),
+            p.muted,
+        ),
         ShortcutStatus::InDesktop {
             asked,
             settings_opened: true,
         } => (
-            format!("Your desktop keeps the Launcher's shortcut in its own settings; they are open to set {asked} there"),
-            p.muted,
+            format!(
+                "Your desktop keeps the Launcher's shortcut in its own settings; they are open to set {asked} there, and {asked} works once set"
+            ),
+            p.warning,
         ),
         ShortcutStatus::InDesktop { asked, .. } => (
-            format!("Your desktop keeps the Launcher's shortcut in its own settings; set {asked} in its shortcut settings"),
+            format!("Your desktop keeps the Launcher's shortcut in its own settings; {asked} works once set in its shortcut settings"),
             p.warning,
         ),
         ShortcutStatus::Refused(why) => {
             let why = match why {
                 Refusal::Held {
                     trigger,
+                    by,
                     settings_opened: true,
-                } => format!("Your desktop already binds {trigger}; its shortcut settings are open to change it"),
-                Refusal::Held { trigger, .. } => {
+                } => format!(
+                    "{} already binds {trigger}; your desktop's shortcut settings are open to change it",
+                    holder(by)
+                ),
+                Refusal::Held { trigger, by, .. } => {
                     format!(
-                        "Your desktop or another program already holds {trigger}; free it in the desktop's shortcut settings, or press another"
+                        "{} already holds {trigger}; free it in the desktop's shortcut settings, or press another",
+                        holder(by)
                     )
                 }
                 Refusal::Declined => "Declined in the desktop's dialog".to_owned(),
@@ -465,6 +478,14 @@ pub(super) fn launcher_status(status: &ShortcutStatus, p: &Palette) -> (String, 
             };
             (format!("{why}. {fallback}"), p.warning)
         }
+    }
+}
+
+/// Who holds a shortcut, as the status line starts.
+fn holder(by: &Option<String>) -> String {
+    match by {
+        Some(name) => name.clone(),
+        None => "Your desktop or another program".to_owned(),
     }
 }
 

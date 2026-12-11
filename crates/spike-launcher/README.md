@@ -8,7 +8,7 @@ Two windows: "View Everything (Launcher spike)", an ordinary window that says wh
 asking for the shortcut and counts the Launcher's opens, and the Launcher, hidden until the
 shortcut is pressed. Esc or Enter closes it, and so does losing focus.
 
-The shortcut is ve-ui-model's default (`Alt+Space`), read by `ve_ui_model::hotkey::Keys` as ve-app
+The shortcut is ve-ui-model's default (`Ctrl+Alt+Space`), read by `ve_ui_model::hotkey::Keys` as ve-app
 reads it, or `VE_LAUNCHER_SHORTCUT`. Rune binds it (`AppHandle::register_shortcut_named`): the
 GlobalShortcuts portal on Wayland, and for an X11 window in a Wayland session; a passive key grab
 on an X11 session; `RegisterHotKey` on Windows; Carbon on macOS. Each open, focus change and close

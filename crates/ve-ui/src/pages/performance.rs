@@ -34,7 +34,8 @@ use processes::{COLUMNS, FIRST_SORT, ProcessRows};
 pub const PAGE: PageDef = PageDef {
     page: Page::Performance,
     title: "Performance",
-    rail: Some("System"),
+    // The Module's name (CONTEXT.md, ADR-0015), as the page title says it (#155).
+    rail: Some("Performance"),
     group: Some(RailGroup::Performance),
     has_query: false,
     foot: false,
@@ -42,6 +43,7 @@ pub const PAGE: PageDef = PageDef {
     view,
     lane: Some(lane::view),
     facts: Some(facts),
+    inspector_body: None,
 };
 
 /// The Processes table's key.
@@ -123,9 +125,10 @@ pub fn poll(s: &mut State) -> bool {
     let (moment, on) = (s.moment, s.page == Page::Performance);
     let me = &mut s.performance;
     // Recording runs while the window is open, as in rc.1; without it Performance has no data
-    // and the rail never shows it.
+    // and the rail never shows it. It is a hold apart from keep-in-tray, which a Settings
+    // change sets and which otherwise stopped Live for good (#155).
     if !me.recording {
-        perf.set_recording(true);
+        perf.set_window(true);
         me.recording = true;
     }
     if on != me.watching {
