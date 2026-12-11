@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use rune::{El, Tx, col, row, text};
+use rune::{El, Tx, col, text};
 use ve_core::{EntryId, Index};
 use ve_engine::Engine;
 use ve_engine::format::{counted, size};
@@ -12,7 +12,6 @@ use ve_scan::VolumeInfo;
 use crate::controls;
 use crate::state::State;
 use crate::theme::{self, Palette};
-use crate::widgets::{self, Kind};
 
 /// Paths the dialog lists before "…and N more".
 const LISTED: usize = 8;
@@ -86,30 +85,18 @@ impl TrashAsk {
             .gap(theme::GAP)
             .child(text(self.description()).font(theme::BODY).color(p.text).wrap())
             .child(list);
-        let footer = row()
-            .w_full()
-            .gap(theme::INNER)
-            .justify_end()
-            .child(widgets::button(
-                "actions/trash/cancel",
-                "Cancel",
-                Kind::Secondary,
-                false,
-                p,
-                |s: &mut State, _: &mut Tx| s.actions.trash = None,
-            ))
-            .child(widgets::button(
-                "actions/trash/ok",
-                "Move to Trash",
-                Kind::Primary,
-                false,
-                p,
-                |s: &mut State, _: &mut Tx| {
-                    if let Some(ask) = s.actions.trash.take() {
-                        super::start_trash(s, ask.paths);
-                    }
-                },
-            ));
+        let footer = controls::confirm_footer(
+            "actions/trash",
+            "Move to Trash",
+            false,
+            p,
+            |s: &mut State, _: &mut Tx| s.actions.trash = None,
+            |s: &mut State, _: &mut Tx| {
+                if let Some(ask) = s.actions.trash.take() {
+                    super::start_trash(s, ask.paths);
+                }
+            },
+        );
         controls::dialog("actions/trash", self.title(), body, footer, window, p, |s: &mut State| {
             s.actions.trash = None
         })

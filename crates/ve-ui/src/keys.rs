@@ -46,6 +46,12 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::pages::settings::capture_shortcut(s, event, tx) {
         return true;
     }
+    // An open dialog or menu makes the window behind it inert, its keys too: Rune's modal routing
+    // comes after this capture hook, so the window's keys stand aside here and the modal takes
+    // Esc, Tab, Space and Return itself.
+    if modal_open(s) {
+        return false;
+    }
     let Some(action) = action(event, tx.text_focused()) else {
         return false;
     };
@@ -55,10 +61,17 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.query.focused = true;
             true
         }
-        // An open menu or dialog of the entry actions closes on its own Esc.
-        Action::Escape if s.actions.is_open() || s.browse.saved.is_some() => false,
         Action::Escape => commands::escape(s),
     }
+}
+
+/// Whether a modal dialog or menu is open: the ones `ve ui status` lists, and Settings' Remote.
+fn modal_open(s: &State) -> bool {
+    s.actions.is_open()
+        || s.browse.saved.is_some()
+        || s.cleaner.open_dialog().is_some()
+        || s.work.open_dialog().is_some()
+        || s.settings.remote.open
 }
 
 #[cfg(test)]
@@ -100,5 +113,14 @@ mod tests {
         let esc = key(Key::Escape, Mods::default());
         assert_eq!(action(&esc, true), Some(Action::Escape));
         assert_eq!(action(&esc, false), Some(Action::Escape));
+    }
+
+    #[test]
+    fn an_open_dialog_leaves_every_key_to_it() {
+        let mut s = State::default();
+        s.settings.remote.open = true;
+        assert!(modal_open(&s));
+        s.settings.remote.open = false;
+        assert!(!modal_open(&s));
     }
 }
