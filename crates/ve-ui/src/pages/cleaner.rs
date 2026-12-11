@@ -39,7 +39,7 @@ pub const PAGE: PageDef = PageDef {
     view,
     lane: None,
     facts: Some(facts),
-    inspector: None,
+    inspector_body: None,
 };
 
 /// What the Inspector says of the Cleanable in it: its rule, when it was last used, its size,

@@ -47,7 +47,7 @@ pub struct PageDef {
     pub facts: Option<fn(&State) -> Vec<(String, String)>>,
     /// What the Inspector draws under the facts for what this page put there (Network: a
     /// Program's graph and Destinations); `None` draws nothing more.
-    pub inspector: Option<fn(&State, &Palette) -> Option<El>>,
+    pub inspector_body: Option<fn(&State, &Palette) -> El>,
 }
 
 impl PageDef {

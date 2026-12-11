@@ -137,7 +137,7 @@ the Index runs off the UI thread.
    Timeline dock, under the dock's row while the page shows: its Module over time, taking its own
    pointer and keys (Performance's scrubs the Moment; Network's sets the Span). `facts` (or
    `None`) gives the Inspector (label, value) rows under the id for what the page put there, and
-   `inspector` (or `None`) draws more under them (Network: a Program's graph and Destinations).
+   `inspector_body` (or `None`) draws more under them (Network: a Program's graph and Destinations).
 2. Replace the placeholder's `view` with the page's own. A page draws only its area, title row
    first (`widgets::page_title`); the shell draws everything around it.
 3. Keep the page's state in its own struct, one field of `State` (`state.rs`), and its tests in

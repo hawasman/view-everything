@@ -45,7 +45,7 @@ pub const PAGE: PageDef = PageDef {
     view,
     lane: Some(compare::lane),
     facts: Some(facts),
-    inspector: None,
+    inspector_body: None,
 };
 
 const TREE_KEY: &str = "browse/tree";

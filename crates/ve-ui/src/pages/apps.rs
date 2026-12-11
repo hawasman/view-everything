@@ -38,7 +38,7 @@ pub const PAGE: PageDef = PageDef {
     view,
     lane: None,
     facts: Some(facts),
-    inspector: None,
+    inspector_body: None,
 };
 
 /// How often the lists are asked for again while the page shows, or until a first program or

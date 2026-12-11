@@ -41,7 +41,7 @@ pub fn view(s: &State, p: &Palette) -> El {
     // What the page that put it here knows of it, scrolling when it is long (a command line),
     // then what else the page draws of it.
     let def = pages::def(s.page);
-    let more = def.inspector.and_then(|draw| draw(s, p));
+    let more = def.inspector_body.map(|draw| draw(s, p));
     let facts = def.facts.map_or_else(Vec::new, |facts| facts(s));
     if facts.is_empty() && more.is_none() {
         return panel;

@@ -44,7 +44,7 @@ pub const PAGE: PageDef = PageDef {
     view,
     lane: None,
     facts: Some(facts),
-    inspector: None,
+    inspector_body: None,
 };
 
 /// How often the page is read again while it shows, and otherwise (for the rail).

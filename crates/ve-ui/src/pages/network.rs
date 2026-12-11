@@ -49,7 +49,7 @@ pub const PAGE: PageDef = PageDef {
     view,
     lane: Some(lane),
     facts: Some(facts),
-    inspector: Some(inspector),
+    inspector_body: Some(inspector),
 };
 
 /// The tables' keys.
@@ -279,13 +279,15 @@ fn small_graph(key: &str, slices: &[Option<Bytes>], p: &Palette) -> El {
 
 /// Under the Inspector's facts for a Program: its own graph over the range and its Destinations,
 /// each named where a name is known, with its bytes and whether it is new.
-fn inspector(s: &State, p: &Palette) -> Option<El> {
-    let path = inspected_program(s)?;
+fn inspector(s: &State, p: &Palette) -> El {
+    let Some(path) = inspected_program(s) else {
+        return el();
+    };
     let v = &s.network.view;
     let program = v.program.as_ref().filter(|x| x.program == path);
     let mut body = col().key("inspector/network").w_full().gap(theme::GAP);
     let Some(program) = program else {
-        return Some(body.child(caption("Reading…", p)));
+        return body.child(caption("Reading…", p));
     };
     if program.new {
         body = body.child(widgets::tag("inspector/network/new", "new Program", p));
@@ -296,7 +298,7 @@ fn inspector(s: &State, p: &Palette) -> Option<El> {
     let heading = format!("Destinations ({})", program.destinations.len());
     body = body.child(text(heading).font(theme::BODY_STRONG).color(p.text));
     if program.destinations.is_empty() {
-        return Some(body.child(caption("None in the Span or at the Moment.", p).wrap()));
+        return body.child(caption("None in the Span or at the Moment.", p).wrap());
     }
     for (i, d) in program.destinations.iter().enumerate() {
         let address = d.address.to_string();
@@ -323,7 +325,7 @@ fn inspector(s: &State, p: &Palette) -> Option<El> {
         };
         body = body.child(item.child(caption(&bytes, p)));
     }
-    Some(body)
+    body
 }
 
 fn card(key: &str, p: &Palette) -> El {
