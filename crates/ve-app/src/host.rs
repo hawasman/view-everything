@@ -371,10 +371,10 @@ impl Host {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1440.), px(900.)), cx))),
             window_min_size: Some(size(px(720.), px(480.))),
             titlebar: Some(TitlebarOptions {
-                title: Some(crate::app::APP_NAME.into()),
+                title: Some(ve_ui_model::APP_NAME.into()),
                 ..Default::default()
             }),
-            app_id: Some(crate::app::APP_ID.into()),
+            app_id: Some(ve_ui_model::APP_ID.into()),
             ..Default::default()
         };
         let opened = gpui_kit::open_window(options, cx, |window, cx| {

@@ -92,7 +92,7 @@ pub struct Settings {
 }
 
 fn default_launcher_shortcut() -> String {
-    crate::launcher::DEFAULT_SHORTCUT.to_owned()
+    crate::hotkey::DEFAULT.to_owned()
 }
 
 fn default_temp_days() -> u64 {

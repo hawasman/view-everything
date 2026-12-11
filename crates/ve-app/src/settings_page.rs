@@ -689,7 +689,7 @@ impl SettingsPage {
         let p = palette(cx);
         let (rule, muted) = (p.rule, p.muted);
         let volume = &self.volumes[ix];
-        let name = crate::app::volume_name(volume);
+        let name = crate::locations::volume_name(volume);
         // A Local Volume is the default and needs no tag; the others say what they are.
         let kind = if volume.network {
             Some("Network share")

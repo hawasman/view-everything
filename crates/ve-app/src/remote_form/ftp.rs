@@ -1,6 +1,6 @@
 //! The FTP tab of the Remote dialog.
 
-use super::{Field, RemoteForm, secret_hint, set};
+use super::{Field, RemoteForm, secret_hint, set, value};
 use crate::settings_page::SettingsPage;
 use crate::theme::palette;
 use gpui_kit::component::input::InputState;
@@ -10,7 +10,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
-use ve_core::{FtpRemote, FtpTls, Remote};
+use ve_core::Remote;
+use ve_ui_model::remote_form::{FtpFields, Shown};
 
 pub(super) struct FtpForm {
     host: Entity<InputState>,
@@ -42,11 +43,11 @@ impl FtpForm {
 
 impl RemoteForm for FtpForm {
     fn title(&self) -> &'static str {
-        "FTP"
+        FtpFields::TITLE
     }
 
     fn note(&self) -> &'static str {
-        "Passive mode, FTPS (AUTH TLS) by default"
+        FtpFields::NOTE
     }
 
     fn inputs(&self) -> Vec<&Entity<InputState>> {
@@ -59,32 +60,29 @@ impl RemoteForm for FtpForm {
     }
 
     fn fill(&self, remote: &Remote, window: &mut Window, cx: &mut App) -> bool {
-        let Remote::Ftp(remote) = remote else { return false };
-        self.plain.set(remote.tls == FtpTls::Plain);
-        set(&self.host, &remote.host, window, cx);
-        set(&self.port, &remote.port.to_string(), window, cx);
-        set(&self.user, &remote.user, window, cx);
+        let Some(Shown { fields: f, secret_kept }) = FtpFields::show(remote) else {
+            return false;
+        };
+        self.plain.set(f.plain);
+        set(&self.host, &f.host, window, cx);
+        set(&self.port, &f.port, window, cx);
+        set(&self.user, &f.user, window, cx);
         set(&self.password, "", window, cx);
-        set(&self.path, &remote.path, window, cx);
-        secret_hint(&self.password, !remote.is_anonymous(), window, cx);
+        set(&self.path, &f.path, window, cx);
+        secret_hint(&self.password, secret_kept, window, cx);
         true
     }
 
-    /// The password of the Remote being edited stays when none is typed.
     fn read(&self, editing: Option<&Remote>, cx: &App) -> Result<(Remote, Option<String>), String> {
-        let text = |i: &Entity<InputState>| i.read(cx).value().trim().to_owned();
-        let port = match text(&self.port).as_str() {
-            "" => 21,
-            p => p.parse().map_err(|_| "Port must be a number, usually 21".to_owned())?,
-        };
-        let tls = if self.plain.get() { FtpTls::Plain } else { FtpTls::Explicit };
-        let remote = FtpRemote::new(&text(&self.host), port, &text(&self.user), &text(&self.path), tls)?;
-        let password = self.password.read(cx).value().to_string();
-        let kept = matches!(editing, Some(Remote::Ftp(old)) if !old.is_anonymous());
-        if password.is_empty() && !remote.is_anonymous() && !kept {
-            return Err("Enter the password for this user".into());
+        FtpFields {
+            host: value(&self.host, cx),
+            port: value(&self.port, cx),
+            user: value(&self.user, cx),
+            password: value(&self.password, cx),
+            path: value(&self.path, cx),
+            plain: self.plain.get(),
         }
-        Ok((Remote::Ftp(remote), Some(password).filter(|p| !p.is_empty())))
+        .read(editing)
     }
 
     fn body(&self, field: &Field<'_>, page: &Entity<SettingsPage>, cx: &App) -> Div {

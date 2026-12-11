@@ -1,6 +1,6 @@
 //! The Azure Blob tab of the Remote dialog.
 
-use super::{Field, RemoteForm, secret_hint, set};
+use super::{Field, RemoteForm, secret_hint, set, value};
 use crate::settings_page::SettingsPage;
 use crate::theme::palette;
 use gpui_kit::component::input::InputState;
@@ -9,7 +9,8 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
-use ve_core::{AzureRemote, Remote};
+use ve_core::Remote;
+use ve_ui_model::remote_form::{AzureFields, Shown};
 
 pub(super) struct AzureForm {
     account: Entity<InputState>,
@@ -40,11 +41,11 @@ impl AzureForm {
 
 impl RemoteForm for AzureForm {
     fn title(&self) -> &'static str {
-        "Azure"
+        AzureFields::TITLE
     }
 
     fn note(&self) -> &'static str {
-        "Account key or SAS token"
+        AzureFields::NOTE
     }
 
     fn inputs(&self) -> Vec<&Entity<InputState>> {
@@ -57,36 +58,29 @@ impl RemoteForm for AzureForm {
     }
 
     fn fill(&self, remote: &Remote, window: &mut Window, cx: &mut App) -> bool {
-        let Remote::Azure(remote) = remote else { return false };
-        self.sas.set(remote.sas);
-        set(&self.account, &remote.account, window, cx);
-        set(&self.container, &remote.container, window, cx);
-        set(&self.prefix, &remote.prefix, window, cx);
-        set(&self.endpoint, remote.endpoint.as_deref().unwrap_or(""), window, cx);
+        let Some(Shown { fields: f, secret_kept }) = AzureFields::show(remote) else {
+            return false;
+        };
+        self.sas.set(f.sas);
+        set(&self.account, &f.account, window, cx);
+        set(&self.container, &f.container, window, cx);
+        set(&self.prefix, &f.prefix, window, cx);
+        set(&self.endpoint, &f.endpoint, window, cx);
         set(&self.secret, "", window, cx);
-        secret_hint(&self.secret, true, window, cx);
+        secret_hint(&self.secret, secret_kept, window, cx);
         true
     }
 
-    /// The secret of the Remote being edited stays when none is typed, unless it was the other
-    /// kind of secret or is for another endpoint.
     fn read(&self, editing: Option<&Remote>, cx: &App) -> Result<(Remote, Option<String>), String> {
-        let text = |i: &Entity<InputState>| i.read(cx).value().trim().to_owned();
-        let sas = self.sas.get();
-        let remote = AzureRemote::new(
-            &text(&self.account),
-            &text(&self.container),
-            &text(&self.prefix),
-            &text(&self.endpoint),
-            sas,
-        )?;
-        let secret = self.secret.read(cx).value().trim().to_owned();
-        // The stored secret is only for the endpoint and kind it was typed for.
-        let kept = matches!(editing, Some(Remote::Azure(old)) if old.identity() == remote.identity() && old.sas == sas);
-        if secret.is_empty() && !kept {
-            return Err(if sas { "Enter the SAS token" } else { "Enter the account key" }.into());
+        AzureFields {
+            account: value(&self.account, cx),
+            container: value(&self.container, cx),
+            prefix: value(&self.prefix, cx),
+            endpoint: value(&self.endpoint, cx),
+            secret: value(&self.secret, cx),
+            sas: self.sas.get(),
         }
-        Ok((Remote::Azure(remote), Some(secret).filter(|s| !s.is_empty())))
+        .read(editing)
     }
 
     fn body(&self, field: &Field<'_>, page: &Entity<SettingsPage>, cx: &App) -> Div {

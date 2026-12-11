@@ -2,7 +2,6 @@
 //! virtualised table.
 
 use crate::format;
-use crate::selection::Selection;
 use crate::theme::{FS_BODY, FS_SMALL};
 use gpui_kit::component::h_flex;
 use gpui_kit::component::menu::PopupMenu;
@@ -14,6 +13,7 @@ use std::sync::Arc;
 use ve_core::EntryId;
 use ve_engine::Shared;
 use ve_engine::view::View;
+use ve_ui_model::selection::Selection;
 
 const COLUMNS: [(&str, f32, bool); 7] = [
     ("Name", 260., false),
@@ -202,7 +202,8 @@ impl TableDelegate for FlatList {
                 let view = list.view.clone();
                 let entry_at = |r: usize| view.as_ref()?.flat.get(r).copied();
                 let rows = view.as_ref().map_or(0, |v| v.flat.len());
-                list.selection.click(row, e.modifiers(), rows, entry_at);
+                list.selection
+                    .click(row, crate::selection::modifiers(&e.modifiers()), rows, entry_at);
                 cx.notify();
             }))
     }

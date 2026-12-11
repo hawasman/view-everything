@@ -111,12 +111,13 @@ pub(crate) fn set(input: &Entity<InputState>, text: &str, window: &mut Window, c
     input.update(cx, |i, cx| i.set_value(text, window, cx));
 }
 
-/// The placeholder of a secret field: kept already (when editing a Remote that has one), or to be kept.
+/// The text typed in `input`.
+fn value(input: &Entity<InputState>, cx: &App) -> String {
+    input.read(cx).value().to_string()
+}
+
+/// Sets the placeholder of a secret field: kept already, or to be kept.
 fn secret_hint(input: &Entity<InputState>, kept: bool, window: &mut Window, cx: &mut App) {
-    let hint = if kept {
-        "unchanged (in the OS keyring)"
-    } else {
-        "stored in the OS keyring"
-    };
+    let hint = ve_ui_model::remote_form::secret_hint(kept);
     input.update(cx, |i, cx| i.set_placeholder(hint, window, cx));
 }
