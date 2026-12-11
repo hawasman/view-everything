@@ -30,7 +30,7 @@ const PAGE: usize = 32;
 /// mounts with text at an idle clock, so a frame that brings in a whole viewport (37 rows: a
 /// jump, Page Down, a finished sort) would take 6.5 to 9 ms. Rows past this many are built as
 /// placeholders without text and built in full on the next frames, which spreads a viewport
-/// over three frames of about 3 ms each.
+/// over three frames of 2 to 4 ms each.
 const FULL_ROWS_PER_FRAME: usize = 16;
 
 pub struct State {
@@ -116,9 +116,7 @@ fn start_sort(s: &mut State, column: Column) {
             let order = pool.install(|| table.sorted(by));
             let ms = start.elapsed().as_secs_f64() * 1e3;
             *SORTED.lock().unwrap() = Some((by, order, ms));
-            if let Some(wake) = WAKER.get() {
-                wake();
-            }
+            wake();
         })
         .expect("spawn sort thread");
 }
@@ -160,6 +158,18 @@ pub fn poll_rows(s: &mut State, _: f64, tx: &mut Tx) -> bool {
 /// `invalidate_memos_by_prefix`.
 fn memo_key(pos: usize) -> String {
     format!("m{pos}.")
+}
+
+/// The memo id of a row's text: under its row's `memo_key`, so evicting the row evicts it too.
+fn text_memo_key(pos: usize) -> String {
+    format!("m{pos}.t")
+}
+
+/// Asks the window for a frame, once `setup` has handed over the waker.
+fn wake() {
+    if let Some(wake) = WAKER.get() {
+        wake();
+    }
 }
 
 fn row_key(pos: usize) -> String {
@@ -263,7 +273,7 @@ fn build_row(s: &State, pos: usize, t: &tok::Theme) -> El {
             .h(ROW_H)
             .px(space::S3)
             .items_center()
-            .child(memo(format!("{}t", memo_key(pos)), id, || row_text(s, pos, id, t)))
+            .child(memo(text_memo_key(pos), id, || row_text(s, pos, id, t)))
             .on_press(move |s: &mut State, tx: &mut Tx| click(s, id, tx.mods()));
         if selected {
             r = r.fill(t.press);
@@ -281,10 +291,9 @@ fn row_text(s: &State, pos: usize, id: u32, t: &tok::Theme) -> El {
     let cell = row().grow(1.0).gap(space::S3).items_center();
     let left = s.budget.get();
     if left == 0 {
+        // Built from the view: a `memo` builds once per commit, so each placeholder counts once.
         let mut deferred = s.deferred.borrow_mut();
-        if deferred.is_empty()
-            && let Some(wake) = WAKER.get()
-        {
+        if deferred.is_empty() {
             wake();
         }
         deferred.push(pos);
