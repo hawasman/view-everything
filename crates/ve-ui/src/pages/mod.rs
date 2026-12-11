@@ -12,7 +12,7 @@ use crate::theme::Palette;
 
 mod apps;
 mod browse;
-mod cleaner;
+pub mod cleaner;
 mod duplicates;
 mod network;
 pub mod overview;

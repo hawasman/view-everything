@@ -126,6 +126,7 @@ fn main() {
         let engine = host::start_engine(&settings, categories, sampler.repaint());
         sampler.run(engine.clone(), handle.clone());
         pages::overview::start(engine.clone(), handle.clone());
+        pages::cleaner::start(engine.clone(), handle.clone());
         engine
     });
     let (launcher, _) = app.window(launcher::window(

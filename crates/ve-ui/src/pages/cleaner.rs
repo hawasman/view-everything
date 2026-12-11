@@ -1,11 +1,31 @@
-//! Cleaner.
+//! The Cleaner: the Cleanables the Engine's Cleaner found (`ve_engine::cleaner`, #77), one tab
+//! per group (and Admin only) on the shared table, reviewed as a Cleanup Plan and removed
+//! permanently by Clean, or by Clean as admin for what the user does not own (ADR-0008). The
+//! output of the last Clean's commands stays on the page. What it shows is read off the UI thread
+//! ([`model`]).
 
-use rune::{Cx, El};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use rune::{Cx, El, Tx, col, el, row, text};
+use ve_core::CategoryMap;
+use ve_engine::cleaner::rules::{CAN_ELEVATE, Cleanable, CommandReport, Group, Outcome, admin_command};
+use ve_engine::cleaner::{self, Planned};
+use ve_engine::format::{count, counted, size};
 use ve_engine::ui::Page;
 
 use super::{PageDef, RailGroup};
+use crate::controls;
 use crate::state::State;
-use crate::theme::Palette;
+use crate::table::{self, Table};
+use crate::theme::{self, Palette};
+use crate::widgets::{self, Kind as Button, caption};
+
+mod model;
+
+pub use model::start;
+use model::{CleanRows, Look, Share, Tab};
 
 pub const PAGE: PageDef = PageDef {
     page: Page::Cleaner,
@@ -18,6 +38,950 @@ pub const PAGE: PageDef = PageDef {
     view,
 };
 
-fn view(_: &State, _: &mut Cx<State>, p: &Palette) -> El {
-    super::placeholder(&PAGE, p)
+/// The table's key; its rows' memos start with it.
+const TABLE: &str = "cleaner/list";
+/// Rows of the Category breakdown.
+const SHARES: usize = 5;
+/// The breakdown's bar height and a swatch's side; the most the output of the last Clean takes.
+const BAR_H: f32 = 8.0;
+const SWATCH: f32 = 10.0;
+const REPORT_MAX_H: f32 = 120.0;
+
+type Key = (String, PathBuf);
+
+/// Counted when the Cleanables or the ticks change, never in `view`.
+#[derive(Default)]
+struct Counts {
+    /// Cleanables per group, in `Group::ALL` order.
+    per_group: [usize; 3],
+    /// The Cleanup Plan and its admin part: how many ticked, and their On-disk Size.
+    plan: (usize, u64),
+    admin_plan: (usize, u64),
+}
+
+/// The confirmation dialog that is open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Confirm {
+    Clean,
+    Admin,
+}
+
+/// The Cleaner's part of the window's state.
+#[derive(Default)]
+pub struct CleanerState {
+    look: Arc<Look>,
+    /// The `Look::version` the ticks and the table were built from.
+    applied: u64,
+    /// Cleanables already shown, so one that appears later is pre-ticked once and a choice of
+    /// the user's stays.
+    known: HashSet<Key>,
+    ticked: HashSet<Key>,
+    admin_ticked: HashSet<Key>,
+    /// The tab chosen; none yet means the first one with anything in it.
+    tab: Option<Tab>,
+    /// The tab the table shows.
+    shown_tab: Option<Tab>,
+    rows: Option<Arc<CleanRows>>,
+    pub table: Option<Table>,
+    counts: Counts,
+    /// The breakdown covers the Cleanup Plan instead of All Cleanables.
+    breakdown_plan: bool,
+    plan_shares: (Vec<Share>, u64),
+    categories: Option<CategoryMap>,
+    confirm: Option<Confirm>,
+    /// The Clean running, or last run, is the admin step.
+    cleaning_admin: bool,
+    /// What the last Clean did, and whether all of it went well.
+    outcome: Option<(String, bool)>,
+    /// What the commands of the last Clean said.
+    report: Vec<CommandReport>,
+    /// Why each Cleanable of the last admin step was not removed.
+    admin_report: Vec<(PathBuf, String)>,
+    /// Hands a finished Clean back to the window; `None` in a headless run.
+    pub handle: Option<rune::AppHandle<State>>,
+}
+
+impl CleanerState {
+    /// The Cleanables the Cleanup Plan holds of the user's own.
+    fn plan(&self) -> impl Iterator<Item = &Cleanable> {
+        self.look.own.iter().filter(|c| self.ticked.contains(&c.key()))
+    }
+
+    /// The admin-only Cleanables ticked that can run (a command rule never runs elevated).
+    fn admin_plan(&self) -> impl Iterator<Item = &Cleanable> {
+        self.look
+            .admin
+            .iter()
+            .filter(|c| !c.rule.is_command() && self.admin_ticked.contains(&c.key()))
+    }
+
+    /// A tab per group, and Admin only when it has anything to say.
+    fn tabs(&self) -> Vec<(Tab, usize)> {
+        let mut tabs: Vec<(Tab, usize)> = Group::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, &g)| (Tab::Group(g), self.counts.per_group[i]))
+            .collect();
+        if !self.look.admin.is_empty() || !self.admin_report.is_empty() {
+            tabs.push((Tab::Admin, self.look.admin.len()));
+        }
+        tabs
+    }
+
+    /// Takes a new answer of the Cleaner: pre-ticks what is new and old enough, and forgets
+    /// ticks of what is gone. `now` is in nanoseconds since the Unix epoch.
+    fn apply(&mut self, now: i64) {
+        let ages = self.look.ages;
+        for c in self.look.own.iter() {
+            if self.known.insert(c.key()) && c.pre_ticked(now, ages.temp_days, ages.build_days) {
+                self.ticked.insert(c.key());
+            }
+        }
+        let present: HashSet<Key> = self.look.own.iter().map(Cleanable::key).collect();
+        self.known.retain(|k| present.contains(k));
+        self.ticked.retain(|k| present.contains(k));
+        let admin: HashSet<Key> = self.look.admin.iter().map(Cleanable::key).collect();
+        self.admin_ticked.retain(|k| admin.contains(k));
+        self.applied = self.look.version;
+    }
+
+    /// Counts the groups and the Plan again, and sums the Plan's breakdown when it is shown.
+    fn recount(&mut self) {
+        let mut per_group = [0; 3];
+        for c in self.look.own.iter() {
+            per_group[Group::ALL.iter().position(|&g| g == c.rule.group).unwrap_or(0)] += 1;
+        }
+        let sum = |it: &mut dyn Iterator<Item = &Cleanable>| it.fold((0, 0), |(n, b), c| (n + 1, b + c.on_disk));
+        let plan = sum(&mut self.plan());
+        let admin_plan = sum(&mut self.admin_plan());
+        self.counts = Counts {
+            per_group,
+            plan,
+            admin_plan,
+        };
+        if self.breakdown_plan {
+            let map = self
+                .categories
+                .get_or_insert_with(|| ve_ui_model::settings::load_categories().unwrap_or_else(|_| CategoryMap::builtin()));
+            let own = self.look.own.iter().filter(|c| self.ticked.contains(&c.key()));
+            let admin = self
+                .look
+                .admin
+                .iter()
+                .filter(|c| !c.rule.is_command() && self.admin_ticked.contains(&c.key()));
+            self.plan_shares = model::breakdown(own.chain(admin), map);
+        }
+    }
+
+    /// Builds the table for the tab shown: the one chosen while it exists, else the first with
+    /// anything in it.
+    fn rebuild(&mut self) {
+        let tabs = self.tabs();
+        let tab = self
+            .tab
+            .filter(|t| tabs.iter().any(|(x, _)| x == t))
+            .or_else(|| tabs.iter().find(|(_, n)| *n > 0).map(|&(t, _)| t))
+            .unwrap_or(Tab::Group(Group::Temp));
+        let rows = match tab {
+            Tab::Group(g) => {
+                let at = (0..self.look.own.len()).filter(|&i| self.look.own[i].rule.group == g).collect();
+                CleanRows::new(self.look.own.clone(), at, |c| self.ticked.contains(&c.key()), false)
+            }
+            Tab::Admin => {
+                let at = (0..self.look.admin.len()).collect();
+                CleanRows::new(self.look.admin.clone(), at, |c| self.admin_ticked.contains(&c.key()), true)
+            }
+        };
+        let rows = Arc::new(rows);
+        self.shown_tab = Some(tab);
+        self.table = Some(Table::new(TABLE, model::COLUMNS, rows.clone()));
+        self.rows = Some(rows);
+    }
+}
+
+/// A new [`Look`] from the reader, on the UI thread.
+fn take(s: &mut State, look: Look, tx: &mut Tx) {
+    let st = &mut s.cleaner;
+    let fresh = look.version != st.applied;
+    st.look = Arc::new(look);
+    if fresh {
+        st.apply(chrono::Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX));
+        st.recount();
+        new_table(s, tx);
+    }
+}
+
+/// Builds the table again (new Cleanables, another tab, a Clean done). The old table's
+/// selection goes with it, and so does the row it put in the Inspector.
+fn new_table(s: &mut State, tx: &mut Tx) {
+    if s.cleaner.table.as_ref().is_some_and(|t| t.selection().count() > 0) {
+        s.selection = None;
+    }
+    s.cleaner.rebuild();
+    tx.invalidate_memos_by_prefix(format!("{TABLE}/"));
+}
+
+fn view(s: &State, cx: &mut Cx<State>, p: &Palette) -> El {
+    let st = &s.cleaner;
+    let look = &*st.look;
+    let mut page = col()
+        .key("page/cleaner")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(theme::GAP)
+        .child(widgets::page_title(PAGE.title, p))
+        .child(
+            text(format!(
+                "Temporary files, caches and build artefacts, found in the Index and confirmed by Cleanup Rules (add your own in cleanup.toml). Pre-ticked: temporary files untouched for {} days and build artefacts whose project is untouched for {} days; the limits are in Settings.",
+                look.ages.temp_days, look.ages.build_days
+            ))
+            .key("cleaner/about")
+            .w_full()
+            .wrap()
+            .font(theme::SMALL)
+            .color(p.muted),
+        );
+    if !look.rules.errors.is_empty() {
+        let mut problems = col()
+            .key("cleaner/rule-errors")
+            .w_full()
+            .gap(theme::TIGHT)
+            .child(warning("Some Cleanup Rules were not read; the others still work:", p));
+        for e in &look.rules.errors {
+            problems = problems.child(warning(e, p));
+        }
+        page = page.child(problems);
+    }
+    page = page.child(plan_bar(s, p));
+    if let Some(report) = report(st, p) {
+        page = page.child(report);
+    }
+    page = page.child(list(s, p));
+    // The dialog goes at the page's root, over the whole window.
+    if let Some(confirm) = st.confirm {
+        page = page.child(dialog(st, confirm, cx.window_size(), p));
+    }
+    page
+}
+
+fn card(key: &str, p: &Palette) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .padding(theme::CARD_PAD)
+        .gap(theme::GAP)
+        .radius(theme::RADIUS_CARD)
+        .fill(p.surface)
+        .border(1.0, p.border)
+}
+
+fn warning(words: &str, p: &Palette) -> El {
+    text(words).w_full().wrap().font(theme::BODY).color(p.warning)
+}
+
+/// "1,234 of 5,678 Entries checked", or the count alone while the total is unknown.
+fn progress(done: u64, total: Option<u64>, what: &str) -> String {
+    match total {
+        Some(n) if n > 0 => format!("{} of {} {what}", count(done), count(n)),
+        _ => format!("{} {what}", count(done)),
+    }
+}
+
+/// The Cleanup Plan and its buttons, above the list so they are never a scroll away.
+fn plan_bar(s: &State, p: &Palette) -> El {
+    let st = &s.cleaner;
+    let ((n, bytes), (admin_n, admin_bytes)) = (st.counts.plan, st.counts.admin_plan);
+    let mut summary = format!("Cleanup Plan: {} selected, {}", count(n as u64), size(bytes));
+    if !st.look.admin.is_empty() {
+        summary.push_str(&format!(" · Admin only: {} selected, {}", count(admin_n as u64), size(admin_bytes)));
+    }
+    let busy = st.look.clean.is_some();
+    let admin_why = if !CAN_ELEVATE {
+        Some("This system cannot run the command elevated from here; run it yourself.")
+    } else if admin_n == 0 && !st.look.admin.is_empty() {
+        Some("Tick something under Admin only first.")
+    } else {
+        None
+    };
+    let mut buttons = row()
+        .key("cleaner/plan")
+        .w_full()
+        .gap(theme::INNER)
+        .center_y()
+        .child(
+            text(summary)
+                .key("cleaner/plan/summary")
+                .font(theme::BODY_STRONG)
+                .color(p.text)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(widgets::button(
+            "cleaner/clean",
+            "Clean",
+            Button::Primary,
+            busy || n == 0,
+            p,
+            |s: &mut State, _: &mut Tx| s.cleaner.confirm = Some(Confirm::Clean),
+        ));
+    if !st.look.admin.is_empty() || !CAN_ELEVATE {
+        buttons = buttons.child(widgets::button(
+            "cleaner/admin-clean",
+            "Clean as admin…",
+            Button::Secondary,
+            busy || admin_why.is_some() || admin_n == 0,
+            p,
+            |s: &mut State, _: &mut Tx| s.cleaner.confirm = Some(Confirm::Admin),
+        ));
+    }
+    let mut bar = card("cleaner/plan-card", p).child(buttons);
+    let line = if let Some((done, total)) = st.look.clean {
+        let what = if st.cleaning_admin { "Cleanables (as admin)" } else { "Cleanables" };
+        Some((format!("Cleaning: {}", progress(done, total, what)), p.muted))
+    } else if let Some((words, ok)) = &st.outcome {
+        Some((words.clone(), if *ok { p.muted } else { p.warning }))
+    } else if busy {
+        None
+    } else if n == 0 {
+        Some(("Tick what to clean first: select rows, then Add to Plan.".to_owned(), p.muted))
+    } else {
+        None
+    };
+    if let Some((words, ink)) = line {
+        bar = bar.child(text(words).key("cleaner/plan/line").w_full().wrap().font(theme::SMALL).color(ink));
+    }
+    bar.child(breakdown(st, p))
+}
+
+/// What the commands of the last Clean said: each argv, where it ran, its exit and output.
+fn report(st: &CleanerState, p: &Palette) -> Option<El> {
+    if st.report.is_empty() {
+        return None;
+    }
+    let mut entries = col().key("cleaner/report/list").w_full().gap(theme::GAP);
+    for (i, r) in st.report.iter().enumerate() {
+        let (status, ink, output) = match &r.result {
+            Ok((Some(0), out)) => ("exit status 0".to_owned(), p.muted, out.as_str()),
+            Ok((Some(code), out)) => (format!("failed: exit status {code}"), p.warning, out.as_str()),
+            Ok((None, out)) => ("failed: stopped by a signal".to_owned(), p.warning, out.as_str()),
+            Err(why) => (format!("not run: {why}"), p.warning, ""),
+        };
+        let mut entry = col()
+            .key(format!("cleaner/report/{i}"))
+            .w_full()
+            .gap(theme::TIGHT)
+            .child(
+                text(format!("{}  (in {})", r.argv, r.cwd.display()))
+                    .w_full()
+                    .wrap()
+                    .font(theme::BODY)
+                    .color(p.text),
+            )
+            .child(text(status).font(theme::SMALL).color(ink));
+        if !output.is_empty() {
+            entry = entry.child(text(output.trim_end()).w_full().wrap().font(theme::SMALL).color(p.muted));
+        }
+        entries = entries.child(entry);
+    }
+    Some(
+        card("cleaner/report", p)
+            .child(text("Output of the last Clean").font(theme::BODY_STRONG).color(p.text))
+            .child(
+                col()
+                    .key("cleaner/report/scroll")
+                    .w_full()
+                    .max_h(REPORT_MAX_H)
+                    .scroll(rune::ScrollSpec::default())
+                    .child(entries),
+            ),
+    )
+}
+
+/// The search line, the tabs, what Admin only means, and the table.
+fn list(s: &State, p: &Palette) -> El {
+    let st = &s.cleaner;
+    let look = &*st.look;
+    let status = if look.looking {
+        match look.search {
+            Some((done, total)) if total.is_some_and(|n| n > 0) => {
+                let what = if look.sizing { "Cleanables measured" } else { "Entries checked" };
+                format!("Looking for Cleanables… {}", progress(done, total, what))
+            }
+            _ => "Looking for Cleanables…".to_owned(),
+        }
+    } else if look.paused {
+        "The search was cancelled.".to_owned()
+    } else {
+        format!("{} found", counted((look.own.len() + look.admin.len()) as u64, "Cleanable"))
+    };
+    let mut search = row().key("cleaner/search").w_full().gap(theme::INNER).center_y().child(
+        text(status)
+            .key("cleaner/search/status")
+            .font(theme::BODY)
+            .color(p.muted)
+            .grow(1.0)
+            .min_w(0.0)
+            .truncate(),
+    );
+    if look.looking {
+        search = search.child(widgets::button(
+            "cleaner/cancel-search",
+            "Cancel",
+            Button::Ghost,
+            s.engine.is_none(),
+            p,
+            |s: &mut State, _: &mut Tx| {
+                if let Some(engine) = &s.engine {
+                    cleaner::cancel_look(&engine.shared);
+                }
+            },
+        ));
+    }
+    search = search.child(widgets::button(
+        "cleaner/look-again",
+        "Look again",
+        Button::Secondary,
+        look.looking || s.engine.is_none(),
+        p,
+        |s: &mut State, _: &mut Tx| {
+            if let Some(engine) = &s.engine {
+                engine.shared.cleaner.look_again();
+            }
+        },
+    ));
+
+    let tabs = st.tabs();
+    let labels: Vec<String> = tabs.iter().map(|&(t, n)| format!("{} ({})", t.title(), count(n as u64))).collect();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let ids: Vec<Tab> = tabs.iter().map(|&(t, _)| t).collect();
+    let chosen = st.shown_tab.and_then(|t| ids.iter().position(|&x| x == t)).unwrap_or(0);
+    let picker = controls::segmented("cleaner/tabs", &labels, chosen, p, move |s: &mut State, i, tx: &mut Tx| {
+        s.cleaner.tab = Some(ids[i]);
+        new_table(s, tx);
+    });
+
+    let selected = st.table.as_ref().map_or(0, |t| t.selection().count());
+    let tick_row = row()
+        .key("cleaner/ticks")
+        .w_full()
+        .gap(theme::INNER)
+        .center_y()
+        .child(picker)
+        .child(el().grow(1.0))
+        .child(widgets::button(
+            "cleaner/tick",
+            "Add to Plan",
+            Button::Secondary,
+            selected == 0,
+            p,
+            |s: &mut State, tx: &mut Tx| tick(s, true, tx),
+        ))
+        .child(widgets::button(
+            "cleaner/untick",
+            "Remove from Plan",
+            Button::Secondary,
+            selected == 0,
+            p,
+            |s: &mut State, tx: &mut Tx| tick(s, false, tx),
+        ));
+
+    let mut list = col()
+        .key("cleaner/list-card")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(theme::GAP)
+        .child(search)
+        .child(tick_row);
+    if st.shown_tab == Some(Tab::Admin) {
+        list = list.child(
+            text("You do not own these (or something inside them), so the normal Clean never touches them. Each is removed only by Clean as admin, which shows the exact command first.")
+                .key("cleaner/admin-intro")
+                .w_full()
+                .wrap()
+                .font(theme::SMALL)
+                .color(p.muted),
+        );
+        if !st.admin_report.is_empty() {
+            list = list.child(warning("Not removed by the last admin step:", p));
+            for (path, why) in &st.admin_report {
+                list = list.child(warning(&format!("{} ({why})", path.display()), p));
+            }
+        }
+    }
+    let empty = st.table.as_ref().is_none_or(|t| t.len() == 0);
+    if empty {
+        let words = if look.looking {
+            "Looking for Cleanables…"
+        } else {
+            "Nothing to clean here."
+        };
+        list.child(text(words).key("cleaner/empty").font(theme::BODY).color(p.muted))
+    } else {
+        list.child(table::view(s, |s| s.cleaner.table.as_ref(), |s| s.cleaner.table.as_mut(), p))
+    }
+}
+
+/// Ticks (`on`) or unticks the rows selected in the table.
+fn tick(s: &mut State, on: bool, tx: &mut Tx) {
+    let st = &mut s.cleaner;
+    let (Some(table), Some(rows)) = (&st.table, &st.rows) else { return };
+    let set = if rows.admin { &mut st.admin_ticked } else { &mut st.ticked };
+    for id in table.selected_ids() {
+        let c = rows.get(id);
+        if rows.admin && c.rule.is_command() {
+            continue;
+        }
+        rows.set_ticked(id, on);
+        if on {
+            set.insert(c.key());
+        } else {
+            set.remove(&c.key());
+        }
+    }
+    st.outcome = None;
+    st.recount();
+    tx.invalidate_memos_by_prefix(format!("{TABLE}/"));
+}
+
+/// The Category breakdown of All Cleanables or of the Cleanup Plan: one bar split by Category,
+/// and the largest Categories under it.
+fn breakdown(st: &CleanerState, p: &Palette) -> El {
+    let (shares, whole) = if st.breakdown_plan {
+        (&st.plan_shares.0, st.plan_shares.1)
+    } else {
+        (&st.look.breakdown.0, st.look.breakdown.1)
+    };
+    let scope = controls::segmented(
+        "cleaner/breakdown-scope",
+        &["All Cleanables", "Cleanup Plan"],
+        usize::from(st.breakdown_plan),
+        p,
+        |s: &mut State, i, _: &mut Tx| {
+            s.cleaner.breakdown_plan = i == 1;
+            s.cleaner.recount();
+        },
+    );
+    let head = row()
+        .key("cleaner/breakdown/head")
+        .w_full()
+        .gap(theme::GAP)
+        .center_y()
+        .child(text("By Category").font(theme::BODY_STRONG).color(p.text))
+        .child(scope)
+        .child(el().grow(1.0))
+        .child(text(size(whole)).font(theme::BODY).color(p.muted));
+    let c = col().key("cleaner/breakdown").w_full().gap(theme::INNER).child(head);
+    if shares.is_empty() || whole == 0 {
+        let words = if st.breakdown_plan { "Nothing ticked." } else { "No Cleanables." };
+        return c.child(caption(words, p));
+    }
+    let mut bar = row()
+        .key("cleaner/breakdown/bar")
+        .w_full()
+        .h(BAR_H)
+        .radius(BAR_H / 2.0)
+        .fill(p.free)
+        .clip_rounded(BAR_H / 2.0);
+    let mut legend = row().key("cleaner/breakdown/legend").w_full().gap(theme::PAD);
+    for (i, share) in shares.iter().enumerate() {
+        let part = share.on_disk as f32 / whole as f32;
+        let hue = p.category(share.category);
+        bar = bar.child(el().grow(part).min_w(0.0).h_full().fill(hue));
+        if i < SHARES {
+            legend = legend.child(
+                row()
+                    .key(format!("cleaner/breakdown/{i}"))
+                    .gap(theme::INNER)
+                    .center_y()
+                    .child(el().size(SWATCH, SWATCH).radius(theme::RADIUS_CHIP / 2.0).fill(hue))
+                    .child(text(share.category.name()).font(theme::SMALL).color(p.text))
+                    .child(text(size(share.on_disk)).font(theme::SMALL).color(p.muted)),
+            );
+        }
+    }
+    c.child(bar).child(legend)
+}
+
+/// The confirmation before a Clean or the admin step: what it removes and runs, and that it
+/// cannot be undone.
+fn dialog(st: &CleanerState, confirm: Confirm, window: (f32, f32), p: &Palette) -> El {
+    let (title, ok, body) = match confirm {
+        Confirm::Clean => ("Clean these now?", "Clean", col().w_full().child(body_text(clean_words(st), p))),
+        Confirm::Admin => {
+            let (n, bytes) = st.counts.admin_plan;
+            let paths: Vec<PathBuf> = st.admin_plan().map(|c| c.path.clone()).collect();
+            let words = format!(
+                "This permanently removes {}, freeing about {}, and cannot be undone. Anything that no longer matches is skipped and reported. It runs:",
+                counted(n as u64, "Cleanable"),
+                size(bytes)
+            );
+            let command = text(admin_command(&paths))
+                .key("cleaner/confirm/command")
+                .w_full()
+                .wrap()
+                .font(theme::SMALL)
+                .color(p.text);
+            (
+                "Clean with admin rights?",
+                "Clean as admin",
+                col().w_full().gap(theme::INNER).child(body_text(words, p)).child(
+                    col()
+                        .w_full()
+                        .max_h(160.0)
+                        .padding(theme::INNER)
+                        .radius(theme::RADIUS_CONTROL)
+                        .fill(p.raised)
+                        .scroll(rune::ScrollSpec::default())
+                        .child(command),
+                ),
+            )
+        }
+    };
+    let footer = row()
+        .w_full()
+        .gap(theme::INNER)
+        .child(el().grow(1.0))
+        .child(widgets::button(
+            "cleaner/confirm/cancel",
+            "Cancel",
+            Button::Secondary,
+            false,
+            p,
+            |s: &mut State, _: &mut Tx| s.cleaner.confirm = None,
+        ))
+        .child(widgets::button(
+            "cleaner/confirm/ok",
+            ok,
+            Button::Primary,
+            false,
+            p,
+            move |s: &mut State, _: &mut Tx| {
+                s.cleaner.confirm = None;
+                clean(s, confirm == Confirm::Admin);
+            },
+        ));
+    controls::dialog("cleaner/confirm", title, body, footer, window, p, |s: &mut State| {
+        s.cleaner.confirm = None
+    })
+}
+
+/// What Clean's confirmation says it does.
+fn clean_words(st: &CleanerState) -> String {
+    let (n, bytes) = st.counts.plan;
+    let commands = st.plan().filter(|c| c.rule.is_command()).count();
+    let mut what = format!("This permanently removes {}", counted((n - commands) as u64, "Cleanable"));
+    if commands > 0 {
+        what.push_str(&format!(" and runs {}", counted(commands as u64, "command")));
+    }
+    format!("{what}, freeing about {}. It bypasses the Trash and cannot be undone.", size(bytes))
+}
+
+fn body_text(words: String, p: &Palette) -> El {
+    text(words).w_full().wrap().font(theme::BODY).color(p.text)
+}
+
+/// Starts a Clean of the Cleanup Plan (or the admin step of its admin part) as a Task, run off
+/// the UI thread; [`finished`] takes its outcome.
+fn clean(s: &mut State, admin: bool) {
+    let (Some(engine), Some(handle)) = (s.engine.clone(), s.cleaner.handle.clone()) else {
+        return;
+    };
+    let st = &mut s.cleaner;
+    let plan: Vec<Planned> = if admin {
+        st.admin_plan().map(|c| (c.rule.clone(), c.path.clone(), None)).collect()
+    } else {
+        // Ticked for being old: the age is tested again on disk just before removal.
+        let now = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
+        cleaner::plan(st.plan(), st.look.ages, now)
+    };
+    if plan.is_empty() {
+        return;
+    }
+    let started = if admin {
+        cleaner::start_admin_clean(&engine.shared, plan)
+    } else {
+        cleaner::start_clean(&engine.shared, plan)
+    };
+    // A Clean cannot run twice, whichever client started it.
+    let Some(run) = started else {
+        st.outcome = Some(("A Clean is already running.".to_owned(), false));
+        return;
+    };
+    st.cleaning_admin = admin;
+    st.outcome = None;
+    let spawned = rune::task::spawn("ve-clean", move || {
+        let outcome = run.run();
+        // Wakes the readers of the changed Index.
+        (engine.shared.repaint)();
+        handle.update(move |s, tx| finished(s, outcome, admin, tx));
+    });
+    if let Err(e) = spawned {
+        s.cleaner.outcome = Some((format!("Could not start the Clean: {e}"), false));
+    }
+}
+
+/// What a Clean did: its line, the commands' output, and the Plan emptied of what it covered.
+fn finished(s: &mut State, outcome: Outcome, admin: bool, tx: &mut Tx) {
+    let st = &mut s.cleaner;
+    let removed = counted(outcome.removed.len() as u64, "Cleanable");
+    if admin {
+        let ok = outcome.skipped.is_empty();
+        st.outcome = Some((
+            format!(
+                "Permanently removed {removed} with admin rights; {} not removed (listed under Admin only).",
+                count(outcome.skipped.len() as u64)
+            ),
+            ok,
+        ));
+        st.admin_ticked.clear();
+        st.admin_report = outcome.skipped;
+    } else {
+        let failed = outcome.commands.iter().filter(|c| !c.succeeded()).count();
+        let mut words = format!("Permanently removed {removed}.");
+        if !outcome.commands.is_empty() {
+            words.push_str(&format!(
+                " Ran {}, {} failed.",
+                counted(outcome.commands.len() as u64, "command"),
+                count(failed as u64)
+            ));
+        }
+        if !outcome.skipped.is_empty() {
+            let why: Vec<String> = outcome.skipped.iter().map(|(p, w)| format!("{} ({w})", p.display())).collect();
+            words.push_str(&format!(" Skipped {}: {}", count(outcome.skipped.len() as u64), why.join("; ")));
+        }
+        st.outcome = Some((words, outcome.skipped.is_empty() && failed == 0));
+        st.ticked.clear();
+        st.report = outcome.commands;
+    }
+    st.recount();
+    new_table(s, tx);
+}
+
+/// The `cleaner` scene: Cleanables of every group, a command rule among them, one admin-only,
+/// a Plan of two, and the output of a Clean that ran a command.
+pub fn scene(s: &mut State) {
+    use ve_core::{EntryId, Totals};
+    let rules = ve_engine::cleaner::rules::load(None).rules;
+    let rule = |name: &str| rules.iter().find(|r| r.name == name).expect("a built-in rule").clone();
+    let t = |on_disk: u64, files: u64| Totals {
+        logical: on_disk,
+        on_disk,
+        files,
+    };
+    let now = s.reading.now * 1_000_000_000;
+    let day = 86_400 * 1_000_000_000i64;
+    let item = |name: &str, path: &str, on_disk: u64, exts: Vec<(&str, Totals)>, days_old: i64| Cleanable {
+        rule: rule(name),
+        path: path.into(),
+        entry: EntryId(0),
+        on_disk,
+        exts: exts.into_iter().map(|(e, t)| (e.to_owned(), t)).collect(),
+        newest: now - days_old * day,
+    };
+    const MB: u64 = 1 << 20;
+    let own = vec![
+        item(
+            "Rust build artefacts",
+            "/home/me/src/engine/target",
+            4_200 * MB,
+            vec![("rlib", t(3_000 * MB, 900)), ("o", t(1_200 * MB, 4_000))],
+            60,
+        ),
+        item(
+            "node_modules",
+            "/home/me/src/site/node_modules",
+            640 * MB,
+            vec![("js", t(500 * MB, 30_000)), ("json", t(140 * MB, 4_000))],
+            3,
+        ),
+        item(
+            "User cache folder",
+            "/home/me/.cache/mozilla",
+            1_100 * MB,
+            vec![("", t(1_000 * MB, 9_000)), ("png", t(100 * MB, 800))],
+            0,
+        ),
+        item(
+            "User cache folder",
+            "/home/me/.cache/pip",
+            380 * MB,
+            vec![("whl", t(380 * MB, 120))],
+            20,
+        ),
+        item("npm cache", "/home/me/.npm", 310 * MB, vec![("tgz", t(310 * MB, 2_000))], 90),
+        item(
+            "User temp folder",
+            "/tmp/build-4711",
+            96 * MB,
+            vec![("log", t(6 * MB, 3)), ("tar", t(90 * MB, 1))],
+            40,
+        ),
+    ];
+    let admin = vec![item(
+        "Rust build artefacts",
+        "/home/me/src/legacy/target",
+        220 * MB,
+        vec![("o", t(220 * MB, 400))],
+        120,
+    )];
+    let categories = CategoryMap::builtin();
+    let breakdown = model::breakdown(own.iter().chain(admin.iter()), &categories);
+    let look = Look {
+        own: Arc::new(own),
+        admin: Arc::new(admin),
+        version: 1,
+        ages: ve_engine::cleaner::Ages {
+            temp_days: 7,
+            build_days: 30,
+        },
+        breakdown: Arc::new(breakdown),
+        ..Look::default()
+    };
+    s.cleaner = CleanerState {
+        categories: Some(categories),
+        tab: Some(Tab::Group(Group::Build)),
+        report: vec![CommandReport {
+            argv: "npm cache clean --force".into(),
+            cwd: "/home/me/.npm".into(),
+            result: Ok((Some(0), "npm WARN using --force Recommended protections disabled.".into())),
+        }],
+        outcome: Some(("Permanently removed 2 Cleanables. Ran 1 command, 0 failed.".into(), true)),
+        ..CleanerState::default()
+    };
+    s.cleaner.look = Arc::new(look);
+    s.cleaner.apply(now);
+    s.cleaner.recount();
+    s.cleaner.rebuild();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Runtime};
+    use ve_core::{Category, Totals};
+
+    fn scene() -> State {
+        let mut s = State::default();
+        (crate::scenes::SCENES.iter().find(|(n, _)| *n == "cleaner").unwrap().1)(&mut s);
+        s
+    }
+
+    fn runtime(s: State) -> Runtime<State> {
+        let mut rt = Runtime::new(
+            s,
+            crate::shell::view,
+            theme::WINDOW,
+            Env {
+                system_dark: false,
+                scale: 1.0,
+            },
+        );
+        rt.frame(0.0);
+        rt
+    }
+
+    fn click(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} not drawn"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+    }
+
+    fn planned(s: &State) -> Vec<String> {
+        let mut v: Vec<String> = s.cleaner.plan().map(|c| c.path.display().to_string()).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn breakdown_sums_extensions_into_categories_largest_first() {
+        let t = |on_disk, files| Totals {
+            logical: on_disk,
+            on_disk,
+            files,
+        };
+        let rule = ve_engine::cleaner::rules::load(None).rules[0].clone();
+        let cleanable = |exts| Cleanable {
+            rule: rule.clone(),
+            path: "/x".into(),
+            entry: ve_core::EntryId(0),
+            on_disk: 0,
+            exts,
+            newest: 0,
+        };
+        let a = cleanable(vec![("rs".into(), t(10, 2)), ("mp4".into(), t(50, 1))]);
+        let b = cleanable(vec![("rs".into(), t(5, 1)), (String::new(), t(1, 1))]);
+        let (rows, whole) = model::breakdown([&a, &b].into_iter(), &CategoryMap::default());
+        assert_eq!(whole, 66);
+        assert_eq!(rows[0].category, Category::Video);
+        let code = rows.iter().find(|r| r.category == Category::Code).unwrap();
+        assert_eq!((code.on_disk, code.files), (15, 3));
+    }
+
+    #[test]
+    fn only_old_temporary_files_and_build_artefacts_are_pre_ticked() {
+        // The build artefacts 60 days old and the temporary files 40 days old; not the ones 3
+        // days old, nor the caches (the npm cache 90 days old), nor anything admin-only.
+        assert_eq!(planned(&scene()), ["/home/me/src/engine/target", "/tmp/build-4711"]);
+        assert!(scene().cleaner.admin_ticked.is_empty());
+    }
+
+    #[test]
+    fn a_new_look_keeps_the_users_choices_and_pre_ticks_only_what_is_new() {
+        let mut s = scene();
+        s.cleaner.ticked.remove(&s.cleaner.look.own[0].key());
+        let mut look = (*s.cleaner.look).clone();
+        look.version = 2;
+        let mut rt = runtime(s);
+        rt.update(move |s, tx| take(s, look, tx));
+        let got = planned(&rt.state);
+        assert_eq!(got, ["/tmp/build-4711"]);
+    }
+
+    #[test]
+    fn selected_rows_go_in_and_out_of_the_plan_and_the_counts_follow() {
+        let mut rt = runtime(scene());
+        // The Build Artefacts tab: engine/target, then site/node_modules.
+        assert_eq!(rt.state.cleaner.table.as_ref().unwrap().len(), 2);
+        click(&mut rt, &format!("{TABLE}/r1"));
+        click(&mut rt, "cleaner/tick");
+        assert!(planned(&rt.state).contains(&"/home/me/src/site/node_modules".to_owned()));
+        assert_eq!(rt.state.cleaner.counts.plan.0, 3);
+        click(&mut rt, "cleaner/untick");
+        assert_eq!(rt.state.cleaner.counts.plan.0, 2);
+    }
+
+    #[test]
+    fn clean_asks_first_with_a_real_plural() {
+        let mut s = scene();
+        // Clean needs an Engine; the dialog does not.
+        let npm = s.cleaner.look.own.iter().find(|c| c.rule.is_command()).unwrap().key();
+        s.cleaner.ticked.insert(npm);
+        s.cleaner.recount();
+        s.cleaner.confirm = Some(Confirm::Clean);
+        let rt = runtime(s);
+        assert!(rt.find("cleaner/confirm").is_some(), "dialog drawn");
+        // engine/target and build-4711 removed, npm cache clean run.
+        assert!(
+            clean_words(&rt.state.cleaner).starts_with("This permanently removes 2 Cleanables and runs 1 command, freeing about "),
+            "{}",
+            clean_words(&rt.state.cleaner)
+        );
+    }
+
+    #[test]
+    fn the_admin_tab_lists_what_the_user_does_not_own() {
+        let mut rt = runtime(scene());
+        click(&mut rt, &format!("{TABLE}/r0"));
+        assert!(rt.state.selection.is_some(), "the row is in the Inspector");
+        let admin = format!("cleaner/tabs/{} (1)", Tab::Admin.title());
+        click(&mut rt, &admin);
+        assert_eq!(rt.state.cleaner.shown_tab, Some(Tab::Admin));
+        assert_eq!(rt.state.cleaner.table.as_ref().unwrap().len(), 1);
+        assert!(rt.find("cleaner/admin-intro").is_some());
+        assert!(rt.state.selection.is_none(), "the old tab's row left the Inspector");
+    }
 }

@@ -38,7 +38,7 @@ fn cells_per_frame() -> usize {
 }
 
 /// Every table in the window, for [`poll`]. A page with a table adds one line here.
-const TABLES: &[fn(&mut State) -> Option<&mut Table>] = &[|s| s.table_demo.as_mut()];
+const TABLES: &[fn(&mut State) -> Option<&mut Table>] = &[|s| s.table_demo.as_mut(), |s| s.cleaner.table.as_mut()];
 
 /// How a page reaches its table from the window's state, in handlers.
 pub type Get = fn(&State) -> Option<&Table>;

@@ -31,6 +31,8 @@ pub struct State {
     pub table_demo: Option<crate::table::Table>,
     /// The Overview's reading and its Recently modified Query editor.
     pub overview: crate::pages::overview::OverviewState,
+    /// The Cleaner's Cleanables, Cleanup Plan and table.
+    pub cleaner: crate::pages::cleaner::CleanerState,
 }
 
 impl Default for State {
@@ -48,6 +50,7 @@ impl Default for State {
             engine: None,
             table_demo: None,
             overview: Default::default(),
+            cleaner: Default::default(),
         }
     }
 }

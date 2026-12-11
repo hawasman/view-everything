@@ -56,7 +56,7 @@ In the UI sandbox (see `AGENTS.md`), `VE_BIN=rune` runs this binary and `ui NAME
 ### The table (`table.rs`)
 
 Every list (Browse, Cleaner, Duplicates, Performance, Apps, Work, Network) draws with `table::Table`
-(today only the `table` scene does, until those pages are built):
+(today the `table` scene and the Cleaner do, until the other pages are built):
 a sticky header whose columns sort (an arrow on the sorted one), a size bar inside a size cell,
 the row count and the cursor's row, Back to top, hover, the cursor and selection. Only the rows in
 view are built; there is no pager.
