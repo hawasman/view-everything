@@ -3,13 +3,11 @@
 //! What it shows of the Index comes from one pass over it, computed off the UI thread and cached
 //! per Index generation (see `dashboard_summary`).
 
-use crate::app::volume_name;
 use crate::dashboard_summary::{
     Answer, Cleanable, Fullest, Question, RANKING_RULE, Summary, ago, disk_answer, group_by_filesystem, oldest, percent, rank,
     slowing_answer, summarize, talker, talking_answer,
 };
 use crate::format;
-use crate::inspector::Inspected;
 use crate::settings::Settings;
 use crate::theme::{FS_BODY, FS_SMALL, GAP, ROW_H, palette};
 use crate::trash::Trash;
@@ -28,6 +26,8 @@ use std::time::{Duration, Instant};
 use ve_core::{Capacity, Category, CategoryMap, Query, QueryContext};
 use ve_engine::{Engine, Phase, Repaint, Shared};
 use ve_scan::VolumeInfo;
+use ve_ui_model::inspected::Inspected;
+use ve_ui_model::locations::volume_name;
 
 /// Never recompute the summary more often than this while the Index is being filled; a
 /// computation that took long waits proportionally longer.

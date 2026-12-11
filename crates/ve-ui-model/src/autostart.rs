@@ -59,7 +59,7 @@ mod platform {
     pub(super) fn entry(program: &str) -> String {
         format!(
             "[Desktop Entry]\nType=Application\nName={}\nComment=Keeps the Index fresh from the system tray\nExec={} {}\nIcon=view-everything\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
-            crate::app::APP_NAME,
+            crate::APP_NAME,
             exec_quote(program),
             super::LOGIN_FLAG
         )

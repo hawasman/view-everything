@@ -8864,27 +8864,19 @@ dependencies = [
  "global-hotkey",
  "gpui-kit",
  "ksni",
- "minisign",
- "minisign-verify",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "opener",
  "parking_lot 0.13.0",
- "png 0.18.1",
  "resvg 0.46.0",
- "serde",
- "serde_json",
- "tempfile",
- "toml 1.1.8+spec-1.1.0",
  "trash",
- "ureq",
  "ve-core",
  "ve-engine",
  "ve-scan",
+ "ve-ui-model",
  "windows-sys 0.61.2",
  "zbus",
- "zip",
 ]
 
 [[package]]
@@ -8973,6 +8965,29 @@ dependencies = [
  "ve-core",
  "webpki-roots",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ve-ui-model"
+version = "0.3.0-rc.1"
+dependencies = [
+ "chrono",
+ "dirs 7.0.0",
+ "global-hotkey",
+ "minisign",
+ "minisign-verify",
+ "parking_lot 0.13.0",
+ "png 0.18.1",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 1.1.8+spec-1.1.0",
+ "ureq",
+ "ve-core",
+ "ve-engine",
+ "ve-scan",
+ "zbus",
+ "zip",
 ]
 
 [[package]]

@@ -92,7 +92,7 @@ mod platform {
         }
 
         fn title(&self) -> String {
-            crate::app::APP_NAME.into()
+            ve_ui_model::APP_NAME.into()
         }
 
         fn icon_name(&self) -> String {
@@ -323,7 +323,7 @@ mod platform {
         data.uID = 1;
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = CALLBACK;
-        for (slot, unit) in data.szTip.iter_mut().zip(wide(crate::app::APP_NAME)) {
+        for (slot, unit) in data.szTip.iter_mut().zip(wide(ve_ui_model::APP_NAME)) {
             *slot = unit;
         }
         data

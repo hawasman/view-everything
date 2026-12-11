@@ -1,49 +1,41 @@
 // Release builds on Windows are GUI apps without a console window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-mod agent_notice;
 mod app;
 mod apps;
-mod autostart;
 #[cfg(feature = "bench")]
 mod bench;
 mod categories;
 mod cleaner;
 mod compare;
 mod dashboard;
-mod dashboard_summary;
 mod duplicates;
 mod entry_actions;
 mod explorer;
 mod export;
 mod filters;
-mod format;
 mod host;
 mod inspector;
 mod launcher;
-mod locations;
 mod motion;
 mod network;
 mod performance;
 mod remote_form;
-mod scope;
 mod selection;
-mod settings;
 mod settings_page;
 mod tasks;
 mod theme;
-mod trace;
 mod trash;
 mod tray;
 mod tray_icon;
 mod tree;
 mod treemap;
 mod ui;
-#[cfg(feature = "updater")]
-mod update;
-
 use gpui_kit::*;
-use settings::Settings;
+use ve_ui_model::settings::Settings;
+#[cfg(feature = "updater")]
+use ve_ui_model::update;
+use ve_ui_model::{agent_notice, autostart, dashboard_summary, format, locations, scope, settings, trace};
 
 /// Skip asking for administrator rights on Windows (the Volume is then walked, not read from
 /// its Master File Table).

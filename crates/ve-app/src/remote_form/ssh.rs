@@ -1,11 +1,12 @@
 //! The SSH tab of the Remote dialog.
 
-use super::{Field, RemoteForm, set};
+use super::{Field, RemoteForm, set, value};
 use crate::settings_page::SettingsPage;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::v_flex;
 use gpui_kit::*;
 use ve_core::Remote;
+use ve_ui_model::remote_form::SshFields;
 
 pub(super) struct SshForm {
     host: Entity<InputState>,
@@ -22,11 +23,11 @@ impl SshForm {
 
 impl RemoteForm for SshForm {
     fn title(&self) -> &'static str {
-        "SSH"
+        SshFields::TITLE
     }
 
     fn note(&self) -> &'static str {
-        "Keys and ssh-agent only"
+        SshFields::NOTE
     }
 
     fn inputs(&self) -> Vec<&Entity<InputState>> {
@@ -34,15 +35,18 @@ impl RemoteForm for SshForm {
     }
 
     fn fill(&self, remote: &Remote, window: &mut Window, cx: &mut App) -> bool {
-        let Remote::Ssh(remote) = remote else { return false };
-        set(&self.host, &remote.host, window, cx);
-        set(&self.path, &remote.path, window, cx);
+        let Some(shown) = SshFields::show(remote) else { return false };
+        set(&self.host, &shown.fields.host, window, cx);
+        set(&self.path, &shown.fields.path, window, cx);
         true
     }
 
     fn read(&self, _editing: Option<&Remote>, cx: &App) -> Result<(Remote, Option<String>), String> {
-        let remote = Remote::new(self.host.read(cx).value().as_ref(), self.path.read(cx).value().as_ref())?;
-        Ok((remote, None))
+        SshFields {
+            host: value(&self.host, cx),
+            path: value(&self.path, cx),
+        }
+        .read()
     }
 
     fn body(&self, field: &Field<'_>, _page: &Entity<SettingsPage>, _cx: &App) -> Div {

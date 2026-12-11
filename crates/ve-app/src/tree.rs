@@ -1,7 +1,6 @@
 //! The Explorer's tree: folders that expand on demand, each level sorted by Filtered Size.
 
 use crate::format;
-use crate::selection::Selection;
 use crate::theme::{FS_BODY, FS_SMALL, palette};
 use crate::ui::swatch;
 use gpui_kit::component::menu::PopupMenu;
@@ -15,6 +14,7 @@ use ve_core::snapshot::{Change, Comparison, Removed};
 use ve_core::{Category, CategoryMap, EntryId, Index};
 use ve_engine::Shared;
 use ve_engine::view::{self, Focus, View};
+use ve_ui_model::selection::Selection;
 
 /// Rows kept in `TreeList::cells` before it starts over.
 const CACHED_ROWS: usize = 512;
@@ -469,7 +469,7 @@ impl TableDelegate for TreeList {
                     category: match (is_dir, index.parent(id)) {
                         (_, None) => None,
                         (false, _) => Some(self.categories.of_name(&index.name(id))),
-                        (true, _) => Some(crate::treemap::dominant_category(&index, &view.filter, &self.categories, id)),
+                        (true, _) => Some(ve_ui_model::treemap::dominant_category(&index, &view.filter, &self.categories, id)),
                     },
                     share: share as f32,
                     texts: [
@@ -512,7 +512,9 @@ impl TableDelegate for TreeList {
                 let list = table.delegate_mut();
                 let ids: Vec<Option<EntryId>> = (0..list.rows.len()).map(|r| list.entry_at(r)).collect();
                 list.selection
-                    .click(row, e.modifiers(), ids.len(), |r| ids.get(r).copied().flatten());
+                    .click(row, crate::selection::modifiers(&e.modifiers()), ids.len(), |r| {
+                        ids.get(r).copied().flatten()
+                    });
                 cx.notify();
             }))
     }

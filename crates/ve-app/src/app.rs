@@ -5,7 +5,7 @@
 use crate::apps::{AppsPage, InspectApp, InspectStartup};
 use crate::categories::CategoryPanel;
 use crate::cleaner::{CleanerPage, ShowInBrowse};
-use crate::compare::{Compare, CompareEvent, moment_of, nearest_snapshot};
+use crate::compare::{Compare, CompareEvent};
 use crate::dashboard::{Act, DashboardPage};
 use crate::dashboard_summary::Question;
 use crate::duplicates::{DuplicatesPanel, InspectGroup};
@@ -13,7 +13,7 @@ use crate::explorer::FlatList;
 use crate::filters::FiltersPanel;
 use crate::format;
 use crate::host::{Attached, Host};
-use crate::inspector::{self, Inspected, Item, Panel};
+use crate::inspector::{self, Item, Panel};
 use crate::locations;
 use crate::settings::Settings;
 #[cfg(feature = "updater")]
@@ -50,14 +50,9 @@ use ve_engine::ui::{Command, Page, Status, Target};
 use ve_engine::view::Focus;
 use ve_engine::{Engine, Phase, last_synced_label};
 use ve_scan::VolumeInfo;
-
-/// The app's name as people read it (the binary and data folders stay `view-everything`).
-pub const APP_NAME: &str = "View Everything";
-
-/// The app id: its windows' Wayland app id, the name of its packaged desktop file
-/// (`<APP_ID>.desktop`, which the desktop matches windows and portal requests against), and who
-/// the GlobalShortcuts portal is told the app is.
-pub const APP_ID: &str = "io.github.hawasman.view-everything";
+use ve_ui_model::APP_NAME;
+use ve_ui_model::compare::{moment_of, nearest_snapshot};
+use ve_ui_model::inspected::Inspected;
 
 /// Most Entries "Open" and "Show in file manager" act on at once; more would launch a process
 /// or window each.
@@ -90,15 +85,6 @@ fn app_icon(size: f32, scale: f32) -> Arc<Image> {
     let image = Arc::new(Image::from_bytes(ImageFormat::Svg, sized.into_bytes()));
     cache.push((device, image.clone()));
     image
-}
-
-/// A Volume's label, or its mount point when it has none (a device path is no name).
-pub fn volume_name(v: &VolumeInfo) -> String {
-    if v.label.is_empty() || v.label.starts_with("/dev/") {
-        v.mount.display().to_string()
-    } else {
-        v.label.clone()
-    }
 }
 
 /// A process Show on Performance opened: its row is scrolled back into view as the table
@@ -150,8 +136,8 @@ pub struct Remembered {
     show_tree: bool,
     moment: Moment,
     expanded: HashSet<ve_core::EntryId>,
-    tree_selection: crate::selection::Selection,
-    list_selection: crate::selection::Selection,
+    tree_selection: ve_ui_model::selection::Selection,
+    list_selection: ve_ui_model::selection::Selection,
 }
 
 pub struct Shell {
@@ -1519,7 +1505,7 @@ impl Shell {
                 .view
                 .lock()
                 .clone()
-                .map(|v| crate::treemap::zoom_root(&index, &v));
+                .map(|v| ve_ui_model::treemap::zoom_root(&index, &v));
             (
                 ve_engine::can_sync_folder(&index, folder),
                 self.engine.shared.folder_syncing(folder),
@@ -1589,7 +1575,7 @@ impl Shell {
             let index = self.engine.shared.index.read();
             let live: Vec<_> = ids.iter().copied().filter(|&id| index.is_live(id)).collect();
             let paths: Vec<_> = live.iter().map(|&id| index.path(id)).collect();
-            let folder = crate::entry_actions::terminal_folder(&index, last);
+            let folder = ve_ui_model::entry_actions::terminal_folder(&index, last);
             // Out of the folder drawn: into its parent, or out to the whole Index from a Location.
             let zoom_out = self
                 .engine
@@ -1597,7 +1583,7 @@ impl Shell {
                 .view
                 .lock()
                 .clone()
-                .and_then(|v| crate::treemap::zoom_root(&index, &v).folder())
+                .and_then(|v| ve_ui_model::treemap::zoom_root(&index, &v).folder())
                 .map(|r| index.parent(r));
             (paths, folder, zoom_out)
         };
@@ -1621,13 +1607,13 @@ impl Shell {
             }
             MenuAct::Terminal => {
                 if let Some(dir) = folder
-                    && let Err(e) = crate::entry_actions::open_terminal(&dir)
+                    && let Err(e) = ve_ui_model::entry_actions::open_terminal(&dir)
                 {
                     window.push_notification(Notification::error(format!("Could not open a terminal: {e}")), cx);
                 }
             }
             MenuAct::CopyPath => {
-                let text = crate::entry_actions::paths_text(&self.engine.shared.index.read(), ids);
+                let text = ve_ui_model::entry_actions::paths_text(&self.engine.shared.index.read(), ids);
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 window.push_notification(
                     Notification::info(if paths.len() > 1 {
@@ -1642,7 +1628,7 @@ impl Shell {
                 let Some(view) = self.engine.shared.view.lock().clone() else {
                     return;
                 };
-                let text = crate::entry_actions::names_and_sizes_text(&self.engine.shared.index.read(), &view.filter, ids);
+                let text = ve_ui_model::entry_actions::names_and_sizes_text(&self.engine.shared.index.read(), &view.filter, ids);
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 window.push_notification(Notification::info("Copied name and size"), cx);
             }
@@ -2675,7 +2661,7 @@ impl Shell {
             }
             let totals = view.filter.totals(&index, id);
             // Share of what the Treemap draws; a selection outside it is measured against its Location.
-            let drawn = crate::treemap::zoom_root(&index, &view);
+            let drawn = ve_ui_model::treemap::zoom_root(&index, &view);
             let inside = drawn
                 .folder()
                 .is_none_or(|root| std::iter::successors(Some(id), |&e| index.parent(e)).any(|e| e == root));

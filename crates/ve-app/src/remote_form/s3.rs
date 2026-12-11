@@ -1,6 +1,6 @@
 //! The S3 tab of the Remote dialog.
 
-use super::{Field, RemoteForm, secret_hint, set};
+use super::{Field, RemoteForm, secret_hint, set, value};
 use crate::settings_page::SettingsPage;
 use crate::theme::palette;
 use gpui_kit::component::input::InputState;
@@ -9,7 +9,8 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
-use ve_core::{Remote, S3Remote};
+use ve_core::Remote;
+use ve_ui_model::remote_form::{S3Fields, Shown};
 
 pub(super) struct S3Form {
     bucket: Entity<InputState>,
@@ -48,11 +49,11 @@ impl S3Form {
 
 impl RemoteForm for S3Form {
     fn title(&self) -> &'static str {
-        "S3"
+        S3Fields::TITLE
     }
 
     fn note(&self) -> &'static str {
-        "Keys left empty: AWS_* or ~/.aws"
+        S3Fields::NOTE
     }
 
     fn inputs(&self) -> Vec<&Entity<InputState>> {
@@ -73,50 +74,33 @@ impl RemoteForm for S3Form {
     }
 
     fn fill(&self, remote: &Remote, window: &mut Window, cx: &mut App) -> bool {
-        let Remote::S3(remote) = remote else { return false };
-        self.path_style.set(remote.path_style);
-        set(&self.bucket, &remote.bucket, window, cx);
-        set(&self.prefix, &remote.prefix, window, cx);
-        set(&self.endpoint, remote.endpoint.as_deref().unwrap_or(""), window, cx);
-        set(&self.region, &remote.region, window, cx);
-        set(&self.profile, remote.profile.as_deref().unwrap_or(""), window, cx);
-        set(&self.key, remote.access_key.as_deref().unwrap_or(""), window, cx);
+        let Some(Shown { fields: f, secret_kept }) = S3Fields::show(remote) else {
+            return false;
+        };
+        self.path_style.set(f.path_style);
+        set(&self.bucket, &f.bucket, window, cx);
+        set(&self.prefix, &f.prefix, window, cx);
+        set(&self.endpoint, &f.endpoint, window, cx);
+        set(&self.region, &f.region, window, cx);
+        set(&self.profile, &f.profile, window, cx);
+        set(&self.key, &f.key, window, cx);
         set(&self.secret, "", window, cx);
-        secret_hint(&self.secret, remote.access_key.is_some(), window, cx);
+        secret_hint(&self.secret, secret_kept, window, cx);
         true
     }
 
-    /// Empty Region and Endpoint are taken from the profile or the environment, as the AWS tools
-    /// do. The secret of the Remote being edited stays when none is typed for the same Access key.
     fn read(&self, editing: Option<&Remote>, cx: &App) -> Result<(Remote, Option<String>), String> {
-        let text = |i: &Entity<InputState>| i.read(cx).value().trim().to_owned();
-        let (profile, key, secret) = (text(&self.profile), text(&self.key), self.secret.read(cx).value().to_string());
-        let defaults = ve_scan::s3::with_system_chain(|c| c.defaults(Some(profile.as_str()).filter(|p| !p.is_empty())));
-        let (mut region, mut endpoint) = (text(&self.region), text(&self.endpoint));
-        if region.is_empty() {
-            region = defaults.region.unwrap_or_else(|| "us-east-1".into());
+        S3Fields {
+            bucket: value(&self.bucket, cx),
+            prefix: value(&self.prefix, cx),
+            endpoint: value(&self.endpoint, cx),
+            region: value(&self.region, cx),
+            profile: value(&self.profile, cx),
+            key: value(&self.key, cx),
+            secret: value(&self.secret, cx),
+            path_style: self.path_style.get(),
         }
-        if endpoint.is_empty() {
-            endpoint = defaults.endpoint.unwrap_or_default();
-        }
-        let remote = S3Remote::new(
-            &text(&self.bucket),
-            &text(&self.prefix),
-            &endpoint,
-            &region,
-            self.path_style.get(),
-            &profile,
-            &key,
-        )?;
-        let kept = matches!(editing, Some(Remote::S3(old)) if old.access_key.is_some() && old.access_key == remote.access_key);
-        match (key.is_empty(), secret.is_empty()) {
-            (false, _) if !profile.is_empty() => return Err("Use a Profile or an Access key, not both".into()),
-            (false, true) if kept => {}
-            (false, true) => return Err("Enter the Secret key that goes with the Access key".into()),
-            (true, false) => return Err("Enter the Access key that goes with the Secret key".into()),
-            _ => {}
-        }
-        Ok((Remote::S3(remote), Some(secret).filter(|s| !s.is_empty())))
+        .read(editing)
     }
 
     fn body(&self, field: &Field<'_>, page: &Entity<SettingsPage>, cx: &App) -> Div {
