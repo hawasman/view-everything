@@ -38,6 +38,8 @@ pub struct State {
     pub performance: crate::pages::performance::PerformanceState,
     /// Apps' lists and tables.
     pub apps: crate::pages::apps::AppsState,
+    /// The Cleaner's Cleanables, Cleanup Plan and table.
+    pub cleaner: crate::pages::cleaner::CleanerState,
 }
 
 impl Default for State {
@@ -59,6 +61,7 @@ impl Default for State {
             actions: Default::default(),
             performance: Default::default(),
             apps: Default::default(),
+            cleaner: Default::default(),
         }
     }
 }
