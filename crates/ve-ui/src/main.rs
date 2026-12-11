@@ -10,10 +10,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod commands;
+mod controls;
 mod hooks;
 mod host;
 mod keys;
 mod pages;
+mod remote_form;
 mod scenes;
 mod shell;
 mod state;
@@ -111,9 +113,11 @@ fn main() {
     }
 
     let theme = settings.theme;
+    let has_tray = tray.is_some();
     let shared = engine.clone();
     app.init(move || State {
         theme,
+        settings: pages::settings::SettingsPage::new(settings.clone(), has_tray, shared.as_ref().map(|_| handle.clone())),
         engine: shared.clone(),
         startup_problems: problems.clone(),
         ..State::default()

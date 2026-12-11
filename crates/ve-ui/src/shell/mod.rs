@@ -17,6 +17,9 @@ pub mod titlebar;
 /// The window's view.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let p = Palette::of(theme::is_dark(s.theme, cx.system_dark()));
+    if s.settings.settings.reduce_motion {
+        cx.reduced_motion(true);
+    }
     let def = pages::def(s.page);
     trace::showing(def.page.name());
     let page = col()

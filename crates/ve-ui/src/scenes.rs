@@ -37,7 +37,10 @@ pub const SCENES: &[Scene] = &[
     ("network", |s| on(s, Page::Network)),
     ("apps", |s| on(s, Page::Apps)),
     ("work", |s| on(s, Page::Work)),
-    ("settings", |s| on(s, Page::Settings)),
+    ("settings", |s| {
+        on(s, Page::Settings);
+        crate::pages::settings::scene(s);
+    }),
     // The shared table over 200,000 rows (#88), under Browse's body until Browse lists Entries.
     ("table", |s| {
         on(s, Page::Browse);
