@@ -9076,6 +9076,7 @@ dependencies = [
 name = "ve-ui"
 version = "0.3.0-rc.1"
 dependencies = [
+ "ashpd",
  "chrono",
  "rune",
  "ve-core",

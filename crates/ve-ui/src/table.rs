@@ -47,6 +47,9 @@ const TABLES: &[fn(&mut State) -> Option<&mut Table>] = &[
     |s| s.apps.installed.as_mut(),
     |s| s.apps.starts.as_mut(),
     |s| s.cleaner.table.as_mut(),
+    |s| s.duplicates.table.as_mut(),
+    |s| s.work.locations.as_mut(),
+    |s| s.work.proposed.as_mut(),
 ];
 
 /// How a page reaches its table from the window's state, in handlers.
@@ -167,6 +170,8 @@ pub struct Table {
     budget: Cell<usize>,
     /// Positions built as placeholders this frame, built in full on the next.
     deferred: RefCell<Vec<usize>>,
+    /// Whether [`view`] has drawn the table: its first frame shapes the default budget.
+    drawn: Cell<bool>,
     hooks: Hooks,
 }
 
@@ -189,6 +194,7 @@ impl Table {
             shown: None,
             budget: Cell::new(cells_per_frame(CELLS_PER_FRAME)),
             deferred: RefCell::new(Vec::new()),
+            drawn: Cell::new(false),
             hooks: Hooks::default(),
         }
     }
@@ -232,10 +238,11 @@ impl Table {
 
     /// Text cells a frame may shape, for a table whose rows all change at once and often (a
     /// live list): its whole viewport comes in one frame instead of over several placeholder
-    /// frames. Keep `cells` near the cells of one viewport.
+    /// frames. Keep `cells` near the cells of one viewport. The table's first frame still
+    /// shapes the default budget: it is also the frame that builds the page around the table
+    /// (#146), so the rest of the viewport comes on the next.
     pub fn budget(mut self, cells: usize) -> Table {
         self.per_frame = cells;
-        self.budget.set(cells_per_frame(cells));
         self
     }
 
@@ -384,7 +391,9 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
     for get in TABLES {
         let Some(t) = get(s) else { continue };
-        t.budget.set(cells_per_frame(t.per_frame));
+        // A raised budget starts once the table has drawn a frame ([`Table::budget`]).
+        let per_frame = if t.drawn.get() { t.per_frame } else { CELLS_PER_FRAME };
+        t.budget.set(cells_per_frame(per_frame));
         let deferred = std::mem::take(t.deferred.get_mut());
         for &pos in &deferred {
             tx.invalidate_memos_by_prefix(t.memo_key(pos));
@@ -557,6 +566,7 @@ pub fn view(s: &State, get: Get, get_mut: GetMut, p: &Palette) -> El {
     let Some(t) = get(s) else {
         return el();
     };
+    t.drawn.set(true);
     let key = t.key;
     let pal = *p;
     let rows = col()

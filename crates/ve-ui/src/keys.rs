@@ -43,6 +43,9 @@ pub fn chord(key: &str) -> String {
 /// `App::on_key_capture`: runs the window's keys before any field or control sees them.
 /// Returns whether the key was the window's.
 pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::pages::settings::capture_shortcut(s, event, tx) {
+        return true;
+    }
     let Some(action) = action(event, tx.text_focused()) else {
         return false;
     };

@@ -11,7 +11,7 @@
 mod icons;
 mod shortcut;
 
-pub use shortcut::bind as bind_shortcut;
+pub use shortcut::{Refusal, Status as ShortcutStatus, bind as bind_shortcut};
 
 use std::path::PathBuf;
 use std::sync::Arc;

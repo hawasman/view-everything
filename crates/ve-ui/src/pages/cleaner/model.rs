@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -11,14 +12,14 @@ use std::time::Duration;
 use rune::AppHandle;
 use ve_core::{Category, CategoryMap, Totals};
 use ve_engine::Engine;
-use ve_engine::cleaner::rules::{Cleanable, Group, Rules, admin_command};
+use ve_engine::cleaner::rules::{self, Cleanable, Group, Rules, admin_command};
 use ve_engine::cleaner::{self, Ages};
 use ve_engine::format::size;
 use ve_engine::tasks::TaskKind;
 use ve_engine::ui::{Page, Selection};
 
 use crate::state::State;
-use crate::table::Rows;
+use crate::table::{Lead, Rows};
 
 /// How often the reader looks at the Cleaner.
 const TICK: Duration = Duration::from_millis(300);
@@ -164,14 +165,9 @@ impl Tab {
     }
 }
 
-/// The table's columns: whether it is in the Cleanup Plan, the path, the rule, the size.
+/// The table's columns: the Cleanable (its Plan row opens to the steps of Clean), whether it is
+/// in the Cleanup Plan, when it was last used, the rule, the size.
 pub const COLUMNS: &[crate::table::Column] = &[
-    crate::table::Column {
-        title: "Plan",
-        width: Some(44.0),
-        end: false,
-        bar: false,
-    },
     crate::table::Column {
         title: "Cleanable",
         width: None,
@@ -179,8 +175,20 @@ pub const COLUMNS: &[crate::table::Column] = &[
         bar: false,
     },
     crate::table::Column {
+        title: "Plan",
+        width: Some(44.0),
+        end: false,
+        bar: false,
+    },
+    crate::table::Column {
+        title: "Last used",
+        width: Some(190.0),
+        end: false,
+        bar: false,
+    },
+    crate::table::Column {
         title: "Cleanup Rule",
-        width: Some(260.0),
+        width: Some(180.0),
         end: false,
         bar: false,
     },
@@ -192,39 +200,133 @@ pub const COLUMNS: &[crate::table::Column] = &[
     },
 ];
 
-/// One tab's Cleanables as table rows. Row `id` is `items[at[id]]`; `ticked[id]` is whether it
-/// is in the Cleanup Plan, flipped by the page as the user ticks.
+/// The On disk column, by which each tab is listed first.
+pub const SIZE_COL: usize = 4;
+
+const NANOS_PER_DAY: i64 = 86_400 * 1_000_000_000;
+
+/// What Clean does with `c` (the admin step with `admin`), line by line: the same
+/// `cleaner::plan` the Clean runs, as `rules::steps` words it.
+pub fn steps_of(c: &Cleanable, admin: bool, ages: Ages, now: i64) -> Vec<String> {
+    if admin && c.rule.is_command() {
+        return vec![format!(
+            "Not run: a command rule is not run with admin rights; run {} yourself",
+            c.rule.argv_text()
+        )];
+    }
+    let planned = if admin {
+        (c.rule.clone(), c.path.clone(), None)
+    } else {
+        cleaner::plan([c], ages, now).remove(0)
+    };
+    rules::steps(&planned, admin)
+}
+
+/// When `c` was last used, as of `now`, with the "recently used" mark.
+pub fn last_used(c: &Cleanable, now: i64) -> String {
+    let at = c.last_used();
+    if at <= 0 {
+        return "Unknown".to_owned();
+    }
+    let days = now.saturating_sub(at).max(0) / NANOS_PER_DAY;
+    let when = match days {
+        0 => "Today".to_owned(),
+        1 => "Yesterday".to_owned(),
+        2..60 => format!("{days} days ago"),
+        _ => format!("{} months ago", days / 30),
+    };
+    if c.recently_used(now) {
+        format!("{when} · recently used")
+    } else {
+        when
+    }
+}
+
+/// One row: a Cleanable (its position in `at`), or one step of what Clean does with it.
+enum Line {
+    Item(u32),
+    Step(u32, String),
+}
+
+/// One tab's Cleanables as table rows, each open one followed by its steps. `ticked[i]` is
+/// whether `items[at[i]]` is in the Cleanup Plan, flipped by the page as the user ticks.
 pub struct CleanRows {
     pub items: Arc<Vec<Cleanable>>,
     pub at: Vec<usize>,
-    pub ticked: Vec<AtomicBool>,
+    lines: Vec<Line>,
+    /// The line of each item, by position in `at`.
+    line_of: Vec<u32>,
+    ticked: Vec<AtomicBool>,
     pub admin: bool,
     largest: u64,
+    now: i64,
 }
 
 impl CleanRows {
-    pub fn new(items: Arc<Vec<Cleanable>>, at: Vec<usize>, ticked: impl Fn(&Cleanable) -> bool, admin: bool) -> CleanRows {
+    /// `ticked` and `open` say which are in the Plan and which show their steps.
+    pub fn new(
+        items: Arc<Vec<Cleanable>>,
+        at: Vec<usize>,
+        ticked: impl Fn(&Cleanable) -> bool,
+        open: impl Fn(&Cleanable) -> bool,
+        admin: bool,
+        ages: Ages,
+        now: i64,
+    ) -> CleanRows {
         let largest = at.iter().map(|&i| items[i].on_disk).max().unwrap_or(0);
         let ticked = at.iter().map(|&i| AtomicBool::new(ticked(&items[i]))).collect();
+        let (mut lines, mut line_of) = (Vec::new(), Vec::with_capacity(at.len()));
+        for (pos, &i) in at.iter().enumerate() {
+            line_of.push(lines.len() as u32);
+            lines.push(Line::Item(pos as u32));
+            if open(&items[i]) {
+                let steps = steps_of(&items[i], admin, ages, now);
+                lines.extend(steps.into_iter().map(|s| Line::Step(pos as u32, s)));
+            }
+        }
         CleanRows {
             items,
             at,
+            lines,
+            line_of,
             ticked,
             admin,
             largest,
+            now,
         }
     }
 
+    /// The position in `at` of the Cleanable row `id` is or is a step of.
+    fn pos(&self, id: u32) -> usize {
+        match self.lines[id as usize] {
+            Line::Item(pos) | Line::Step(pos, _) => pos as usize,
+        }
+    }
+
+    /// The Cleanable row `id` shows, or the one whose step it is.
     pub fn get(&self, id: u32) -> &Cleanable {
-        &self.items[self.at[id as usize]]
+        &self.items[self.at[self.pos(id)]]
+    }
+
+    /// The rows that are Cleanables, not steps.
+    pub fn item_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.line_of.iter().copied()
+    }
+
+    /// The steps row `id` shows, when it is one.
+    pub fn step(&self, id: u32) -> Option<&str> {
+        match &self.lines[id as usize] {
+            Line::Step(_, s) => Some(s),
+            Line::Item(_) => None,
+        }
     }
 
     pub fn is_ticked(&self, id: u32) -> bool {
-        self.ticked[id as usize].load(Ordering::Relaxed)
+        self.ticked[self.pos(id)].load(Ordering::Relaxed)
     }
 
     pub fn set_ticked(&self, id: u32, on: bool) {
-        self.ticked[id as usize].store(on, Ordering::Relaxed);
+        self.ticked[self.pos(id)].store(on, Ordering::Relaxed);
     }
 }
 
@@ -239,43 +341,55 @@ pub fn by(c: &Cleanable) -> String {
 
 impl Rows for CleanRows {
     fn len(&self) -> usize {
-        self.at.len()
+        self.lines.len()
     }
 
     fn cell(&self, id: u32, col: usize) -> Cow<'_, str> {
+        if let Some(step) = self.step(id) {
+            return Cow::Borrowed(if col == 0 { step } else { "" });
+        }
         let c = self.get(id);
         match col {
-            0 if self.admin && c.rule.is_command() => Cow::Borrowed("–"),
-            0 => Cow::Borrowed(if self.is_ticked(id) { "✓" } else { "" }),
-            1 => Cow::Owned(c.path.display().to_string()),
-            2 if self.admin && c.rule.is_command() => Cow::Owned(format!(
+            0 => Cow::Owned(c.path.display().to_string()),
+            1 if self.admin && c.rule.is_command() => Cow::Borrowed("–"),
+            1 => Cow::Borrowed(if self.is_ticked(id) { "✓" } else { "" }),
+            2 => Cow::Owned(last_used(c, self.now)),
+            3 if self.admin && c.rule.is_command() => Cow::Owned(format!(
                 "{}: a command rule is not run with admin rights; run it yourself",
                 c.rule.name
             )),
-            2 if self.admin => Cow::Owned(format!("{}: {}", c.rule.name, admin_command(std::slice::from_ref(&c.path)))),
-            2 => Cow::Owned(by(c)),
+            3 if self.admin => Cow::Owned(format!("{}: {}", c.rule.name, admin_command(std::slice::from_ref(&c.path)))),
+            3 => Cow::Owned(by(c)),
             _ if c.rule.is_command() => Cow::Owned(format!("~{}", size(c.on_disk))),
             _ => Cow::Owned(size(c.on_disk)),
         }
     }
 
     fn bar(&self, id: u32) -> f32 {
-        if self.largest == 0 {
+        if self.largest == 0 || self.step(id).is_some() {
             return 0.0;
         }
         (self.get(id).on_disk as f64 / self.largest as f64) as f32
     }
 
+    /// The Cleanables in order, each followed by its steps as they were.
     fn sorted(&self, col: usize, descending: bool) -> Vec<u32> {
-        let mut ids: Vec<u32> = (0..self.at.len() as u32).collect();
+        let mut items: Vec<u32> = self.item_ids().collect();
         match col {
-            0 => ids.sort_by_key(|&id| self.is_ticked(id)),
-            1 => ids.sort_by(|&a, &b| self.get(a).path.cmp(&self.get(b).path)),
-            2 => ids.sort_by(|&a, &b| self.get(a).rule.name.cmp(&self.get(b).rule.name)),
-            _ => ids.sort_by_key(|&id| self.get(id).on_disk),
+            0 => items.sort_by(|&a, &b| self.get(a).path.cmp(&self.get(b).path)),
+            1 => items.sort_by_key(|&id| self.is_ticked(id)),
+            2 => items.sort_by_key(|&id| self.get(id).last_used()),
+            3 => items.sort_by(|&a, &b| self.get(a).rule.name.cmp(&self.get(b).rule.name)),
+            _ => items.sort_by_key(|&id| self.get(id).on_disk),
         }
         if descending {
-            ids.reverse();
+            items.reverse();
+        }
+        let mut ids = Vec::with_capacity(self.lines.len());
+        for id in items {
+            ids.push(id);
+            let steps = (id + 1..self.lines.len() as u32).take_while(|&s| self.step(s).is_some());
+            ids.extend(steps);
         }
         ids
     }
@@ -286,5 +400,29 @@ impl Rows for CleanRows {
             id: self.get(id).path.display().to_string(),
             name: String::new(),
         }
+    }
+
+    fn lead(&self, id: u32) -> Option<Lead> {
+        Some(match self.lines[id as usize] {
+            Line::Item(pos) => Lead {
+                depth: 0,
+                open: Some(self.line_of.get(pos as usize + 1).map_or(self.lines.len() as u32, |&n| n) > id + 1),
+            },
+            Line::Step(..) => Lead { depth: 1, open: None },
+        })
+    }
+
+    /// A Cleanable by its key, a step by its Cleanable and place: an open row keeps its
+    /// selection and place.
+    fn same(&self, id: u32) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let c = self.get(id);
+        (&c.rule.name, &c.path).hash(&mut h);
+        let step = match self.lines[id as usize] {
+            Line::Item(_) => 0,
+            Line::Step(pos, _) => 1 + id - self.line_of[pos as usize],
+        };
+        step.hash(&mut h);
+        h.finish()
     }
 }

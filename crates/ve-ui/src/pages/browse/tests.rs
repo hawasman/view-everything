@@ -47,6 +47,7 @@ fn ask(view: Arc<View>, expanded: &[EntryId], new_query: bool) -> TreeAsk {
         reveal: None,
         selected: Vec::new(),
         cursor: None,
+        comparison: None,
     }
 }
 
@@ -220,4 +221,126 @@ fn saved_queries_save_apply_and_rename() {
     rt.frame(0.016);
     assert_eq!(rt.state.query.text, "ext:pdf");
     assert!(rt.state.browse.saved.is_none());
+}
+
+#[test]
+fn comparing_adds_the_change_column_and_lists_removed_folders() {
+    let (mut index, [root, big, a, ..]) = index();
+    let old = index.insert(
+        root,
+        "old",
+        EntryMeta {
+            is_dir: true,
+            ..Default::default()
+        },
+    );
+    index.insert(
+        old,
+        "x.bin",
+        EntryMeta {
+            logical: 70,
+            on_disk: 70,
+            ..Default::default()
+        },
+    );
+    index.idle();
+    let snapshot = ve_core::snapshot::Snapshot::capture(&index);
+    index.remove(old);
+    index.update(
+        a,
+        EntryMeta {
+            logical: 500,
+            on_disk: 500,
+            ..Default::default()
+        },
+    );
+    index.idle();
+    let comparison = Arc::new(snapshot.compare(&index));
+    let view = view_of(&index, "");
+    let shared = SharedIndex::new(index);
+    let mut comparing = ask(view.clone(), &[root, big], false);
+    comparing.comparison = Some(comparison.clone());
+    let built = build_tree(&shared, comparing);
+    let rows = &built.rows;
+    let named = |name: &str| (0..rows.len() as u32).find(|&id| rows.cell(id, 0) == name).expect(name);
+    assert_eq!(rows.cell(named("big"), rows::CHANGE_COL), "+200 B");
+    let gone = named("old (removed)");
+    assert_eq!(rows.cell(gone, rows::CHANGE_COL), "−70 B");
+    assert!(rows.rows[gone as usize].gone);
+    assert!(rows.ancestry(gone).is_empty(), "a removed row stands for no Entry");
+    // Largest growth first by Change; the removed folder last.
+    let by_change: Vec<String> = rows
+        .sorted(rows::CHANGE_COL, true)
+        .iter()
+        .map(|&id| rows.cell(id, 0).into_owned())
+        .collect();
+    assert_eq!(by_change.last().map(String::as_str), Some("old (removed)"));
+    // A Query's tree lists no removed folders; without a comparison the tree is as before.
+    let mut queried = ask(view_of(&shared.read(), "bin"), &[root, big], false);
+    queried.comparison = Some(comparison);
+    assert!(!names(&build_tree(&shared, queried).rows).iter().any(|n| n.ends_with("(removed)")));
+    let plain = build_tree(&shared, ask(view, &[root, big], false));
+    assert_eq!(plain.rows.cell(1, rows::CHANGE_COL), "");
+    assert!(!names(&plain.rows).iter().any(|n| n.ends_with("(removed)")));
+}
+
+#[test]
+fn the_treemap_draws_on_first_open_and_its_title_row_stays_in_reach_beside_filters() {
+    let mut rt = runtime();
+    assert!(rt.state.browse.treemap.laid.as_ref().is_some_and(|l| !l.tiles.is_empty()));
+    assert!(rt.presented("treemap/tiles").is_some(), "the tiles draw with no click (#115)");
+    // The Inspector shows (the scene selects a row): open Filters, and every control of the
+    // Treemap's title rows is still inside its column (#108).
+    let before = rt.state.browse.treemap.size;
+    rt.click("browse/filters");
+    rt.frame(0.032);
+    rt.frame(0.048);
+    assert!(rt.state.browse.filters.open);
+    assert!(rt.presented("browse/filters").is_some());
+    assert!(rt.state.browse.treemap.size[0] < before[0], "the Treemap lays out narrower");
+    let ([cx, _, cw, _], _) = rt.presented("browse/treemap").expect("the Treemap column");
+    for key in [
+        "treemap/depth/less",
+        "treemap/depth/more",
+        "treemap/export",
+        "treemap/colour-by/choice/Owner kind",
+    ] {
+        let ([x, _, w, _], _) = rt.presented(key).unwrap_or_else(|| panic!("{key} drawn"));
+        assert!(x >= cx && x + w <= cx + cw + 0.5, "{key} at {x}+{w} outside {cx}+{cw}");
+    }
+    let ([lx, _, lw, _], _) = rt.presented("browse/categories").expect("the Categories");
+    let ([sx, _, sw, _], _) = rt.presented("categories/Video").expect("a Category row");
+    assert!(sx + sw <= lx + lw + 0.5, "the Share column is not clipped");
+    // A Category lists its extensions; one adds itself to the Query.
+    rt.click("categories/Video/open");
+    rt.frame(0.056);
+    rt.click("categories/Video/mkv");
+    rt.frame(0.06);
+    assert_eq!(rt.state.query.text, "ext:mkv");
+    // Depth and Colour by answer.
+    rt.click("treemap/depth/more");
+    rt.frame(0.064);
+    assert_eq!(rt.state.browse.treemap.depth, 4);
+    rt.click("treemap/colour-by/choice/Owner kind");
+    rt.frame(0.08);
+    assert_eq!(rt.state.browse.treemap.colour_by, ve_ui_model::treemap::ColourBy::OwnerKind);
+}
+
+#[test]
+fn hovering_a_tile_names_it_in_a_tooltip() {
+    let mut rt = runtime();
+    let laid = rt.state.browse.treemap.laid.clone().expect("tiles");
+    let ([x, y, _, _], _) = rt.presented("treemap/surface").expect("the surface");
+    let (i, t) = laid
+        .tiles
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !t.subdivided && t.more.is_none())
+        .max_by(|a, b| (a.1.rect.width() * a.1.rect.height()).total_cmp(&(b.1.rect.width() * b.1.rect.height())))
+        .expect("a leaf");
+    let r = t.rect;
+    rt.pointer_move(x + (r.x0 + r.x1) / 2.0, y + (r.y0 + r.y1) / 2.0);
+    rt.frame(0.032);
+    assert_eq!(rt.state.browse.treemap.hovered_tile(), Some(i));
+    assert!(rt.presented("treemap/tip").is_some());
 }

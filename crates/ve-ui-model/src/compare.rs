@@ -1,6 +1,8 @@
 //! Reading "Compare with" off the Moment: which Snapshot Browse compares the Index with.
 
 use chrono::{Local, NaiveDate, TimeZone as _};
+use ve_core::snapshot::Change;
+use ve_engine::format::size;
 use ve_engine::tasks::{TaskKind, Tasks};
 use ve_engine::timeline::Moment;
 
@@ -25,6 +27,21 @@ pub fn nearest_snapshot(dates: &[NaiveDate], moment: Moment) -> Option<NaiveDate
     let Moment::At(time) = moment else { return None };
     let day = Local.timestamp_opt(time, 0).earliest()?.date_naive();
     dates.iter().rev().copied().min_by_key(|&d| (d - day).num_days().abs())
+}
+
+/// What the tree's Change column says of a folder: `+1.2 GB`, `−300 MB`, `+4 GB new`; nothing
+/// when it did not change.
+pub fn change_text(change: Change) -> String {
+    let (sign, bytes) = if change.on_disk < 0 {
+        ('−', change.on_disk.unsigned_abs())
+    } else {
+        ('+', change.on_disk as u64)
+    };
+    match (change.new, bytes) {
+        (true, _) => format!("+{} new", size(bytes)),
+        (false, 0) => String::new(),
+        _ => format!("{sign}{}", size(bytes)),
+    }
 }
 
 #[cfg(test)]
@@ -53,6 +70,20 @@ mod tests {
         use chrono::TimeZone as _;
         let local = day(date).and_hms_opt(hour, 30, 0).unwrap();
         super::Moment::At(chrono::Local.from_local_datetime(&local).earliest().unwrap().timestamp())
+    }
+
+    #[test]
+    fn the_change_column_signs_sizes_and_marks_new_folders() {
+        use ve_core::snapshot::Change;
+        let change = |on_disk, new| Change {
+            logical: on_disk,
+            on_disk,
+            new,
+        };
+        assert_eq!(super::change_text(change(0, false)), "");
+        assert_eq!(super::change_text(change(512, false)), "+512 B");
+        assert_eq!(super::change_text(change(-512, false)), "−512 B");
+        assert_eq!(super::change_text(change(0, true)), "+0 B new");
     }
 
     #[test]

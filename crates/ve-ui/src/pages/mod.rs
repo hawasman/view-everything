@@ -13,12 +13,12 @@ use crate::theme::Palette;
 pub mod apps;
 pub mod browse;
 pub mod cleaner;
-mod duplicates;
+pub mod duplicates;
 mod network;
 pub mod overview;
 pub mod performance;
 pub mod settings;
-mod work;
+pub mod work;
 
 /// A page as the shell knows it.
 pub struct PageDef {
