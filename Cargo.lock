@@ -7819,6 +7819,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "spike-launcher"
+version = "0.3.0-rc.1"
+dependencies = [
+ "rune",
+ "ve-ui-model",
+ "x11rb",
+]
+
+[[package]]
+name = "spike-list"
+version = "0.3.0-rc.1"
+dependencies = [
+ "libc",
+ "rayon",
+ "rune",
+]
+
+[[package]]
 name = "spike-rune"
 version = "0.3.0-rc.1"
 dependencies = [
@@ -7826,6 +7844,23 @@ dependencies = [
  "ve-core",
  "ve-engine",
  "ve-scan",
+]
+
+[[package]]
+name = "spike-tray"
+version = "0.3.0-rc.1"
+dependencies = [
+ "rune",
+]
+
+[[package]]
+name = "spike-treemap"
+version = "0.3.0-rc.1"
+dependencies = [
+ "rune",
+ "ve-core",
+ "ve-engine",
+ "ve-ui-model",
 ]
 
 [[package]]

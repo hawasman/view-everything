@@ -1,0 +1,18 @@
+[package]
+name = "spike-treemap"
+description = "Throwaway spike (#82): the real Treemap layout and hit-testing drawn on Rune for a 5M-Entry Index. Cutover (#105) deletes it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "spike-treemap"
+path = "src/main.rs"
+
+[dependencies]
+# `tooling` keeps `--snap` and `--tree` in release builds too.
+rune = { git = "https://github.com/anomalyco/rune", rev = "f178aaec3722c77d6d75fb6ad02a2e789c9ab7ff", features = ["tooling"] }
+ve-core = { path = "../ve-core" }
+ve-engine = { path = "../ve-engine" }
+ve-ui-model = { path = "../ve-ui-model" }

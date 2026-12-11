@@ -58,3 +58,13 @@ jeprof --text --cum --show_bytes target/profiling/view-everything /tmp/ve/ve.<pi
 
 - **Picking dumps:** a dump is written every 256 MiB allocated. The largest total is the peak; the last one is the app at rest.
 - **What the profile counts:** allocated capacity, as the headless heap figures do.
+
+## Idle RSS of the two toolkits
+
+How the table on [#86](https://github.com/hawasman/view-everything/issues/86) compares ve-app (gpui-kit) with a Rune window (ADR-0018). Same method for both:
+
+- **Release builds:** `cargo build --release -p ve-app -p spike-rune`.
+- **An empty Index:** each run starts a fresh UI sandbox with `VE_SANDBOX_VOLUME` set to an empty folder under `/tmp`, so the only Volume holds no Entries and the Sync on launch finds nothing.
+- **Idle:** wait 60 s after start, then read `/proc/<pid>/status` every 2 s for 60 s (30 samples). Find the pid by the sandbox's name in `/proc/<pid>/environ`, so another sandbox's app is never measured.
+- **What to report:** the median of `RssAnon + VmSwap` and of `VmRSS` per run, three runs each, toolkits alternating.
+- spike-rune keeps its Index in memory only, as ve-app does until it saves; neither Index is the real one.
