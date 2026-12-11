@@ -614,12 +614,35 @@ fn network_is_refused_until_approved_then_answered_from_the_recorder() {
     assert!(per_second > 0, "{top}");
     assert_eq!(per_second, 10 * top["sent_per_second"].as_u64().unwrap());
     assert_eq!(live["rows"][1]["program"], "proc-248");
+    // A page holds 200 Programs at most; the cursor reads on from the last one shown.
+    let capped = mcp.call("network.traffic", json!({ "limit": 500 }));
+    let capped = answer(&capped).clone();
+    assert_eq!(
+        (capped["limit"].as_u64(), capped["rows"].as_array().unwrap().len()),
+        (Some(200), 200)
+    );
+    let rest = mcp.call("network.traffic", json!({ "limit": 500, "cursor": capped["next_cursor"] }));
+    let rest = answer(&rest).clone();
+    assert_eq!((rest["rows"].as_array().unwrap().len(), &rest["next_cursor"]), (49, &Value::Null));
+    assert_eq!(
+        (&capped["rows"][199]["program"], &rest["rows"][0]["program"]),
+        (&json!("proc-050"), &json!("proc-049"))
+    );
     let stretch = mcp.call("network.traffic", json!({ "from": t0, "to": t0 + 3 }));
     let stretch = answer(&stretch).clone();
     let top = &stretch["rows"][0];
     assert_eq!((&top["program"], stretch["from"].as_i64()), (&json!("proc-249"), Some(t0)));
     assert_eq!(top["received"].as_u64().unwrap(), 10 * top["sent"].as_u64().unwrap());
     assert!(top["sent"].as_u64().unwrap() > 0, "{top}");
+    assert_eq!(
+        top["destinations"][0]["address"], "93.184.216.34",
+        "each Program over the Span with its Destinations"
+    );
+    assert_eq!(
+        stretch["other"],
+        json!({ "received": 0, "sent": 0 }),
+        "the seconds of the last hour keep every Flow"
+    );
     let both = mcp.call("network.traffic", json!({ "at": t0 + 3, "from": t0 }));
     assert_eq!(refusal(&both)["reason"], "bad_arguments");
     let gap = mcp.call("network.traffic", json!({ "at": t0 - 100 }));
