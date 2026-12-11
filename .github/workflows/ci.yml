@@ -33,6 +33,9 @@ jobs:
           args: --offline --include-fragments --no-progress README.md CONTEXT.md CHANGELOG.md 'docs/**/*.md'
           fail: true
 
+  # This repository gets one macOS runner at a time: a second macOS job in a run queued until
+  # GitHub cancelled it at 15 minutes, never started (#145). So macOS runs one job, `build`,
+  # which also draws the snapshots that `snap` draws on Linux and Windows.
   build:
     strategy:
       fail-fast: false
@@ -52,9 +55,23 @@ jobs:
           libwayland-dev libxcb1-dev libvulkan-dev libegl1-mesa-dev libfontconfig1-dev libfreetype6-dev
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --no-fail-fast
+      - name: The Rune window's binary (macOS snapshots)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: cargo build --locked -p ve-ui
+      - name: Snapshots of every page (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        shell: bash
+        timeout-minutes: 20
+        run: crates/ve-ui/snap-all.sh target/snaps target/debug/view-everything-rune
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        with:
+          name: snaps-${{ matrix.os }}
+          path: target/snaps
 
   # The Rune window (crates/ve-ui) draws every page headless, light and dark, with its element
-  # tree: one command per page. Software rendering where the runner has no GPU (lavapipe on Linux).
+  # tree: one command per page. Software rendering where the runner has no GPU (lavapipe on
+  # Linux). macOS draws them in `build`.
   snap:
     strategy:
       fail-fast: false
@@ -81,28 +98,4 @@ jobs:
         if: always()
         with:
           name: snaps-${{ matrix.os }}
-          path: target/snaps
-
-  # macOS apart, after `build`: this repository gets one macOS runner at a time, and a macOS job
-  # queued beside another waited for it until GitHub cancelled it at 15 minutes, never started
-  # (#145). After `build`, the macOS build job has given the runner back. It runs whatever
-  # `build` found: snapshots are their own check.
-  snap-macos:
-    name: snap (macos-15)
-    needs: build
-    if: ${{ !cancelled() }}
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked -p ve-ui
-      - name: Snapshots of every page
-        shell: bash
-        timeout-minutes: 20
-        run: crates/ve-ui/snap-all.sh target/snaps target/debug/view-everything-rune
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: snaps-macos-15
           path: target/snaps
