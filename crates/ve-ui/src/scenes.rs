@@ -4,25 +4,25 @@
 
 use ve_engine::ui::Page;
 
-use crate::state::{Snapshot, Stage, State};
+use crate::state::{Reading, Stage, State};
 
 /// A fixed clock: 2025-12-10 21:33:20 UTC.
 const NOW: i64 = 1_765_402_400;
 
-fn idle() -> Snapshot {
-    Snapshot {
+fn idle() -> Reading {
+    Reading {
         stage: Stage::Idle,
         oldest_synced: Some(Some(NOW - 240)),
         entries: 2_468_013,
         locations: 2,
         now: NOW,
-        ..Snapshot::default()
+        ..Reading::default()
     }
 }
 
 fn on(s: &mut State, page: Page) {
     s.page = page;
-    s.snapshot = idle();
+    s.reading = idle();
 }
 
 /// A scene: its `--scene` name and how it sets the window up.
@@ -40,14 +40,14 @@ pub const SCENES: &[Scene] = &[
     ("settings", |s| on(s, Page::Settings)),
     ("syncing", |s| {
         on(s, Page::Overview);
-        s.snapshot.stage = Stage::Syncing {
+        s.reading.stage = Stage::Syncing {
             names: vec!["Data".into()],
             catching_up: false,
             paused: false,
             read: 1_300_000,
             seconds: 42,
         };
-        s.snapshot.tasks_running = 1;
+        s.reading.tasks_running = 1;
     }),
 ];
 

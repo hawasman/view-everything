@@ -32,7 +32,14 @@ pub const EXIT_USAGE: i32 = 64;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // Replaying a fixture is for tests: started through pkexec, the helper runs as root and
+    // would read any file it is given.
+    let by_pkexec = std::env::var_os("PKEXEC_UID").is_some();
     let code = match args.as_slice() {
+        ["--fake", ..] if by_pkexec => {
+            eprintln!("ve-nettrace: --fake is not taken when started through pkexec");
+            EXIT_USAGE
+        }
         [] => {
             watch_stdin();
             live()

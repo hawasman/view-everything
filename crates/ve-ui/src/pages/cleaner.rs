@@ -3,7 +3,7 @@
 use rune::{Cx, El};
 use ve_engine::ui::Page;
 
-use super::PageDef;
+use super::{PageDef, RailGroup};
 use crate::state::State;
 use crate::theme::Palette;
 
@@ -11,8 +11,9 @@ pub const PAGE: PageDef = PageDef {
     page: Page::Cleaner,
     title: "Cleaner",
     rail: None,
-    group: Some("Files"),
+    group: Some(RailGroup::Files),
     has_query: false,
+    foot: false,
     shown: super::always,
     view,
 };

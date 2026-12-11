@@ -30,13 +30,13 @@ pub fn view(s: &State, p: &Palette) -> El {
         .w_full()
         .h(theme::DOCK_H)
         .px(theme::PAD)
-        .gap(16.0)
+        .gap(theme::GAP)
         .center_y()
         .fill(p.ground)
         .border_sides([1.0, 0.0, 0.0, 0.0], p.border)
         .child(text("Timeline").font(theme::BODY_STRONG).color(p.text))
         .child(
-            text(moment_label(s.moment, s.snapshot.now).as_str())
+            text(moment_label(s.moment, s.reading.now).as_str())
                 .key("dock/moment")
                 .font(theme::BODY)
                 .color(if live { p.muted } else { p.text }),

@@ -87,7 +87,7 @@ pub fn divider(key: String, p: &Palette) -> El {
 
 /// A dot in `color`, before a line that reports something running.
 pub fn dot(color: Color) -> El {
-    el().size(6.0, 6.0).radius(3.0).fill(color)
+    el().size(theme::DOT, theme::DOT).radius(theme::DOT / 2.0).fill(color)
 }
 
 #[cfg(test)]

@@ -41,6 +41,8 @@ pub const NAV_ROW: f32 = 32.0;
 pub const CHIP_H: f32 = 22.0;
 /// A vertical divider between items on one line.
 pub const DIVIDER_H: f32 = 14.0;
+/// The dot before a line that reports something running.
+pub const DOT: f32 = 6.0;
 pub const ROW_H: f32 = 44.0;
 
 /// The shell's fixed parts.

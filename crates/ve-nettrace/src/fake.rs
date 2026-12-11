@@ -16,6 +16,9 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
+/// The last step a fixture may name: a fixture is a few seconds of recorded counts.
+const MAX_STEP: usize = 100_000;
+
 /// One snapshot: the counts, and each PID's Program.
 #[derive(Debug, Default, PartialEq)]
 pub struct Step {
@@ -41,6 +44,9 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
         let received: u64 = next()?.parse().map_err(|_| bad())?;
         let sent: u64 = next()?.parse().map_err(|_| bad())?;
         let program = next()?.to_owned();
+        if step > MAX_STEP {
+            return Err(format!("line {}: a step past {MAX_STEP}", n + 1));
+        }
         if step < steps.len().saturating_sub(1) {
             return Err(format!("line {}: steps go in order", n + 1));
         }

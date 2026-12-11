@@ -27,7 +27,7 @@ In the UI sandbox (see `AGENTS.md`), `VE_BIN=rune` runs this binary and `ui NAME
 - `main.rs`: arguments (`--hidden`; Rune takes the rest), the Engine, socket and tray for a real
   run, then `App::run`.
 - `host.rs`: the single-instance engine socket (`ve ui`, a second launch's `show`), the Engine,
-  and the sampler that reads the Engine off the UI thread and hands the window a `Snapshot`.
+  and the sampler that reads the Engine off the UI thread and hands the window a `Reading`.
 - `commands.rs`: the one command list (`ve_engine::ui`). The rail, the window's keys
   (`keys.rs`) and `ve ui` all change the window through `commands::run`; `ve ui status` reads
   `commands::status`. Nothing there changes data.
@@ -44,7 +44,7 @@ In the UI sandbox (see `AGENTS.md`), `VE_BIN=rune` runs this binary and `ui NAME
 2. Replace the placeholder's `view` with the page's own. A page draws only its area, title row
    first (`widgets::page_title`); the shell draws everything around it.
 3. Keep the page's state in its own struct, one field of `State` (`state.rs`), and its tests in
-   its module. Read the Engine through `State::snapshot` or off the UI thread (the Index's read
+   its module. Read the Engine through `State::reading` or off the UI thread (the Index's read
    lock can wait for a Sync: never take it in `view`).
 4. A page that `ve ui` can open needs its scene in `src/scenes.rs` (named as `Page::name`), so
    `snap-all.sh` and CI draw it.

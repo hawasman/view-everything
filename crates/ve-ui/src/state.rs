@@ -1,5 +1,5 @@
 //! What the window holds: the page, the Query, what the Inspector shows, the Moment, and the
-//! latest reading of the Engine ([`Snapshot`]) that the shell's status strip, rail and pages draw.
+//! latest reading of the Engine ([`Reading`]) that the shell's status strip, rail and pages draw.
 
 use std::sync::Arc;
 
@@ -21,10 +21,10 @@ pub struct State {
     pub moment: Moment,
     pub theme: ThemeChoice,
     /// The newest reading of the Engine.
-    pub snapshot: Snapshot,
+    pub reading: Reading,
     /// Problems found at startup (Settings, the engine socket), shown in the status strip.
     pub startup_problems: Vec<String>,
-    /// `None` in a headless run: scenes fill [`State::snapshot`] instead.
+    /// `None` in a headless run: scenes fill [`State::reading`] instead.
     pub engine: Option<Arc<Engine>>,
 }
 
@@ -37,7 +37,7 @@ impl Default for State {
             selection: None,
             moment: Moment::Live,
             theme: ThemeChoice::System,
-            snapshot: Snapshot::default(),
+            reading: Reading::default(),
             startup_problems: Vec::new(),
             engine: None,
         }
@@ -47,7 +47,7 @@ impl Default for State {
 impl State {
     /// Every problem the status strip shows: the Engine's, the Query's, then startup's.
     pub fn problems(&self) -> impl Iterator<Item = &String> {
-        self.snapshot.problems.iter().chain(&self.startup_problems)
+        self.reading.problems.iter().chain(&self.startup_problems)
     }
 }
 
@@ -71,7 +71,7 @@ pub enum Stage {
 /// One reading of the Engine, taken off the UI thread (a Sync holds the Index's write lock
 /// while it applies a batch, and a frame must never wait for it).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Snapshot {
+pub struct Reading {
     pub stage: Stage,
     /// `Index::oldest_synced`: `None` with no Locations, `Some(None)` before the first Sync ends.
     pub oldest_synced: Option<Option<i64>>,
@@ -88,9 +88,9 @@ pub struct Snapshot {
     pub now: i64,
 }
 
-impl Snapshot {
+impl Reading {
     /// Reads the Engine now. Takes the Index's read lock: never call it on the UI thread.
-    pub fn read(engine: &Engine) -> Snapshot {
+    pub fn read(engine: &Engine) -> Reading {
         let shared = &engine.shared;
         let status = shared.status.lock().clone();
         let index = shared.index.read();
@@ -125,7 +125,7 @@ impl Snapshot {
         };
         let mut problems: Vec<String> = status.problems.into_iter().map(|(_, m)| m).collect();
         problems.extend(shared.query_error.lock().clone());
-        Snapshot {
+        Reading {
             stage,
             oldest_synced: index.oldest_synced(),
             offline: index.volumes().filter(|(_, v)| !v.online).count(),

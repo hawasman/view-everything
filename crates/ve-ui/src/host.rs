@@ -16,7 +16,7 @@ use ve_engine::{Config, Engine};
 use ve_ui_model::settings::Settings;
 
 use crate::commands;
-use crate::state::{Snapshot, State};
+use crate::state::{Reading, State};
 
 /// How long a `ve ui` command waits for the window to run it.
 const UI_TIMEOUT: Duration = Duration::from_secs(10);
@@ -106,15 +106,15 @@ impl Sampler {
         let handle = thread::Builder::new()
             .name("ve-ui sampler".into())
             .spawn(move || {
-                let mut shown = Snapshot::default();
+                let mut shown = Reading::default();
                 loop {
                     self.dirty.store(false, Ordering::Release);
-                    let now = Snapshot::read(&engine);
+                    let now = Reading::read(&engine);
                     if now != shown {
                         shown = now.clone();
                         app.update_if(move |s, _| {
-                            let changed = s.snapshot != now;
-                            s.snapshot = now;
+                            let changed = s.reading != now;
+                            s.reading = now;
                             changed
                         });
                     }

@@ -41,22 +41,33 @@ pub fn find_helper() -> Option<PathBuf> {
     (cfg!(debug_assertions) && beside.is_file()).then_some(beside)
 }
 
+/// The helper's exit codes, as `ve-nettrace` names them (`EXIT_NO_EBPF`, `EXIT_NOT_ATTACHED`),
+/// and pkexec's for a dismissed or failed authentication.
+const EXIT_NO_EBPF: i32 = 2;
+const EXIT_NOT_ATTACHED: i32 = 4;
+const EXIT_DISMISSED: i32 = 126;
+const EXIT_NOT_AUTHORIZED: i32 = 127;
+
 /// Whether a helper that ended with `code` was refused at its authentication prompt.
 pub fn refused(code: Option<i32>) -> bool {
-    matches!(code, Some(126 | 127))
+    matches!(code, Some(EXIT_DISMISSED | EXIT_NOT_AUTHORIZED))
 }
 
 /// What a helper that ended without being asked to means for the user.
 pub fn describe_exit(code: Option<i32>) -> String {
     match code {
-        Some(126) => "Authentication was dismissed".to_owned(),
-        Some(127) => "Authentication failed or the Traffic helper is not allowed to run".to_owned(),
-        Some(2) => "This kernel cannot run the Traffic helper (it needs Linux 5.8 or later with BTF)".to_owned(),
-        Some(4) => "The Traffic helper could not attach to this kernel's network functions".to_owned(),
+        Some(EXIT_DISMISSED) => "Authentication was dismissed".to_owned(),
+        Some(EXIT_NOT_AUTHORIZED) => "Authentication failed or the Traffic helper is not allowed to run".to_owned(),
+        Some(EXIT_NO_EBPF) => "This kernel cannot run the Traffic helper (it needs Linux 5.8 or later with BTF)".to_owned(),
+        Some(EXIT_NOT_ATTACHED) => "The Traffic helper could not attach to this kernel's network functions".to_owned(),
         Some(c) => format!("The Traffic helper stopped (exit code {c})"),
         None => "The Traffic helper was stopped by a signal".to_owned(),
     }
 }
+
+/// The most Program and Destination pairs held between two takes; counts for new pairs past it
+/// are dropped, so a helper flooding records cannot grow the engine without bound.
+const MAX_PENDING: usize = 65_536;
 
 /// What the helper counted since the recorder last took it, per Program and Destination.
 #[derive(Default)]
@@ -125,9 +136,13 @@ impl Complete {
                 p
             }
         };
-        let bytes = state.pending.entry((program, address.to_canonical())).or_default();
-        bytes.received += received;
-        bytes.sent += sent;
+        let key = (program, address.to_canonical());
+        if state.pending.len() >= MAX_PENDING && !state.pending.contains_key(&key) {
+            return;
+        }
+        let bytes = state.pending.entry(key).or_default();
+        bytes.received = bytes.received.saturating_add(received);
+        bytes.sent = bytes.sent.saturating_add(sent);
     }
 
     /// The Traffic counted since the last take, as of second `now`; `None` while no helper
@@ -151,6 +166,8 @@ impl Complete {
                 sent: bytes.sent,
             })
             .collect();
+        // Programs no longer counted are let go; the Flows hold the ones just taken.
+        state.programs.retain(|p| Arc::strong_count(p) > 1);
         flows.sort_by(super::traffic::most_first);
         Some(Traffic {
             time: now,

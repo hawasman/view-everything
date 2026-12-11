@@ -31,7 +31,7 @@ fn item(text: impl Into<String>, tone: Tone) -> Item {
 /// The strip's left-hand items, in order. Dividers go only between items, so with no Task
 /// running the strip starts with Last Synced (#107).
 pub fn items(s: &State) -> Vec<Item> {
-    let snap = &s.snapshot;
+    let snap = &s.reading;
     let mut items = Vec::new();
     match &snap.stage {
         Stage::Loading => items.push(item("Loading the saved Index…", Tone::Running)),
@@ -95,7 +95,7 @@ pub fn view(s: &State, p: &Palette) -> El {
         row()
             .key("strip/entries")
             .gap(theme::TIGHT)
-            .child(text(count(s.snapshot.entries).as_str()).font(theme::SMALL).color(p.text))
+            .child(text(count(s.reading.entries).as_str()).font(theme::SMALL).color(p.text))
             .child(text("Entries").font(theme::SMALL).color(p.muted)),
     )
 }
@@ -103,22 +103,22 @@ pub fn view(s: &State, p: &Palette) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::Snapshot;
+    use crate::state::Reading;
 
-    fn idle() -> Snapshot {
-        Snapshot {
+    fn idle() -> Reading {
+        Reading {
             stage: Stage::Idle,
             oldest_synced: Some(Some(1_000)),
             now: 1_030,
             entries: 12,
-            ..Snapshot::default()
+            ..Reading::default()
         }
     }
 
     #[test]
     fn with_no_task_running_the_strip_starts_with_last_synced() {
         let items = items(&State {
-            snapshot: idle(),
+            reading: idle(),
             ..State::default()
         });
         assert!(items[0].text.starts_with("Last synced"), "{items:?}");
@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn a_running_sync_comes_first_then_last_synced() {
-        let snap = Snapshot {
+        let snap = Reading {
             stage: Stage::Syncing {
                 names: vec!["Data".into()],
                 catching_up: false,
@@ -137,7 +137,7 @@ mod tests {
             ..idle()
         };
         let items = items(&State {
-            snapshot: snap,
+            reading: snap,
             startup_problems: vec!["Settings ignored: bad".into()],
             ..State::default()
         });
@@ -149,12 +149,12 @@ mod tests {
 
     #[test]
     fn loading_shows_no_last_synced() {
-        let snap = Snapshot {
+        let snap = Reading {
             stage: Stage::Loading,
             ..idle()
         };
         let s = State {
-            snapshot: snap,
+            reading: snap,
             ..State::default()
         };
         assert_eq!(items(&s).len(), 1);

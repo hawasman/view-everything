@@ -1,16 +1,13 @@
 //! The rail of Modules on the left (ADR-0015): labels, not icons; Overview, the groups of
-//! `pages::PAGES` in order, then the Work block and Settings at the foot.
+//! `pages::PAGES` in order, then the foot pages (the Work block and Settings) below the gap.
 
 use rune::{El, col, el, row, text};
 use ve_engine::ui::{Command, Page};
 
 use crate::commands;
-use crate::pages::{self, PageDef};
+use crate::pages::{self, PageDef, RailGroup};
 use crate::state::State;
 use crate::theme::{self, Palette};
-
-/// Pages the rail puts at its foot, below the gap: the Work block and Settings.
-const FOOT: [Page; 2] = [Page::Work, Page::Settings];
 
 pub fn view(s: &State, p: &Palette) -> El {
     let mut rail = col()
@@ -29,24 +26,39 @@ pub fn view(s: &State, p: &Palette) -> El {
                 .center_y()
                 .child(text(ve_ui_model::APP_NAME).font(theme::BODY_STRONG).color(p.text)),
         );
-    let mut group: Option<&str> = None;
-    for def in pages::PAGES.iter().filter(|d| !FOOT.contains(&d.page) && (d.shown)(s)) {
-        if def.group.is_some() && def.group != group {
+    let mut group: Option<RailGroup> = None;
+    for def in pages::PAGES.iter().filter(|d| !d.foot && (d.shown)(s)) {
+        if let Some(g) = def.group
+            && def.group != group
+        {
             rail = rail.child(
                 row()
-                    .key(format!("rail/group/{}", def.group.unwrap_or_default()))
+                    .key(format!("rail/group/{}", g.label()))
                     .h(theme::NAV_ROW)
                     .px(theme::INNER)
                     .pt(theme::GAP)
                     .center_y()
-                    .child(text(def.group.unwrap_or_default()).font(theme::SMALL).color(p.muted)),
+                    .child(text(g.label()).font(theme::SMALL).color(p.muted)),
             );
         }
         group = def.group;
         rail = rail.child(nav(def, s, p));
     }
-    rail = rail.child(el().grow(1.0)).child(work_block(s, p));
-    rail.child(nav(pages::def(Page::Settings), s, p))
+    rail = rail.child(el().grow(1.0));
+    for def in pages::PAGES.iter().filter(|d| d.foot && (d.shown)(s)) {
+        rail = rail.child(if def.page == Page::Work {
+            work_block(s, p)
+        } else {
+            nav(def, s, p)
+        });
+    }
+    rail
+}
+
+/// The chord that opens `page`, as a hint at the end of its rail row.
+fn chord_hint(page: Page, p: &Palette) -> Option<El> {
+    page.key()
+        .map(|k| text(crate::keys::chord(k).as_str()).font(theme::SMALL).color(p.muted))
 }
 
 /// A rail row; the shown page's row is filled.
@@ -77,15 +89,13 @@ fn nav(def: &'static PageDef, s: &State, p: &Palette) -> El {
                 .color(if chosen { p.text } else { p.muted })
                 .grow(1.0),
         );
-    if let Some(key) = page.key() {
-        r = r.child(text(crate::keys::chord(key).as_str()).font(theme::SMALL).color(p.muted));
-    }
+    r = r.children(chord_hint(page, p));
     if chosen { r.fill(p.active) } else { r }
 }
 
 /// The Work block: Tasks and Locations as one button that opens Work.
 fn work_block(s: &State, p: &Palette) -> El {
-    let snap = &s.snapshot;
+    let snap = &s.reading;
     let tasks = match snap.tasks_running {
         0 => "No Tasks running".to_owned(),
         1 => "1 Task running".to_owned(),
@@ -115,11 +125,7 @@ fn work_block(s: &State, p: &Palette) -> El {
             row()
                 .w_full()
                 .child(text("Work").font(theme::BODY_STRONG).color(p.text).grow(1.0))
-                .children(
-                    Page::Work
-                        .key()
-                        .map(|k| text(crate::keys::chord(k).as_str()).font(theme::SMALL).color(p.muted)),
-                ),
+                .children(chord_hint(Page::Work, p)),
         )
         .child(text(tasks.as_str()).font(theme::SMALL).color(p.muted))
         .child(text(locations.as_str()).font(theme::SMALL).color(p.muted))

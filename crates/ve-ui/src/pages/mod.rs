@@ -27,10 +27,12 @@ pub struct PageDef {
     pub title: &'static str,
     /// Its rail row's label, where it differs from the title.
     pub rail: Option<&'static str>,
-    /// The rail group it sits under (`Files`, `Performance`), or none.
-    pub group: Option<&'static str>,
+    /// The rail group it sits under, or none.
+    pub group: Option<RailGroup>,
     /// Whether the Query filters it. Typing a Query on a page without one opens Browse.
     pub has_query: bool,
+    /// Whether the rail puts it at its foot, below the gap (the Work block and Settings).
+    pub foot: bool,
     /// Whether the rail shows it now: a Module without data is not drawn (ADR-0015).
     pub shown: fn(&State) -> bool,
     /// Draws the page's area.
@@ -40,6 +42,22 @@ pub struct PageDef {
 impl PageDef {
     pub fn rail_label(&self) -> &'static str {
         self.rail.unwrap_or(self.title)
+    }
+}
+
+/// A heading in the rail that pages sit under.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RailGroup {
+    Files,
+    Performance,
+}
+
+impl RailGroup {
+    pub fn label(self) -> &'static str {
+        match self {
+            RailGroup::Files => "Files",
+            RailGroup::Performance => "Performance",
+        }
     }
 }
 

@@ -502,3 +502,26 @@ pub(crate) fn roll_up(minute: i64, samples: &[Arc<Sample>]) -> Option<Minute> {
         other,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A seconds record and a minute rollup as a log written before #128 holds them: Traffic
+    /// per Process, not per Program.
+    const OLD_TRAFFIC: &str = r#"{"seconds":2,"processes":[{"id":{"pid":3,"start":4},"name":"rsync","received":5,"sent":6}]}"#;
+
+    #[test]
+    fn a_log_written_before_traffic_per_program_still_loads() {
+        let minute = format!(
+            r#"{{"time":60,"seconds":60,"cpu":0.1,"cpu_peak":0.2,"memory":0.3,"disk_read":1,"disk_write":2,"received":3,"sent":4,"processes":[],"traffic":{}}}"#,
+            serde_json::to_string(&serde_json::from_str::<serde_json::Value>(OLD_TRAFFIC).unwrap()["processes"]).unwrap()
+        );
+        let minute: Minute = serde_json::from_str(&minute).unwrap();
+        assert_eq!((minute.time, minute.received, minute.flows), (60, Some(3), None));
+
+        let table: Table<Arc<Traffic>> = serde_json::from_str(&format!(r#"{{"Value":{OLD_TRAFFIC}}}"#)).unwrap();
+        let Table::Value(traffic) = table else { panic!("not a table") };
+        assert_eq!((traffic.seconds, traffic.flows.len(), traffic.complete), (2, 0, false));
+    }
+}

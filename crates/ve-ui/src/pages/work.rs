@@ -13,6 +13,7 @@ pub const PAGE: PageDef = PageDef {
     rail: None,
     group: None,
     has_query: false,
+    foot: true,
     shown: super::always,
     view,
 };

@@ -51,7 +51,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{Snapshot, Stage};
+    use crate::state::{Reading, Stage};
     use rune::{Env, Runtime};
 
     fn runtime(state: State, dark: bool) -> Runtime<State> {
@@ -70,12 +70,12 @@ mod tests {
 
     fn idle() -> State {
         State {
-            snapshot: Snapshot {
+            reading: Reading {
                 stage: Stage::Idle,
                 oldest_synced: Some(Some(100)),
                 now: 160,
                 entries: 7,
-                ..Snapshot::default()
+                ..Reading::default()
             },
             ..State::default()
         }
