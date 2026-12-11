@@ -35,9 +35,19 @@ fn write(root: &Path, path: &str, seed: u8, len: usize) {
     fs::write(path, body(seed, len)).unwrap();
 }
 
-/// Each row as the names under the root: a pair's two folders, or a group's file names.
+/// Each row as the names under the root: a pair's two folders, or a group's file names. Names
+/// join with `/` on every platform, so the expectations hold on Windows too (#148).
 fn described(index: &Index, root: &Path, items: &[Item]) -> Vec<(String, u64)> {
-    let rel = |id: EntryId| index.path(id).strip_prefix(root).unwrap().display().to_string();
+    let rel = |id: EntryId| {
+        let path = index.path(id);
+        let parts: Vec<_> = path
+            .strip_prefix(root)
+            .unwrap()
+            .iter()
+            .map(|c| c.to_string_lossy().into_owned())
+            .collect();
+        parts.join("/")
+    };
     items
         .iter()
         .map(|item| match item {
