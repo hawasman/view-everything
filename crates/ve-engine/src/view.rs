@@ -139,7 +139,10 @@ impl Sized {
 
     /// Largest first; equal sizes in id order, so the order does not depend on the sort.
     fn key(&self) -> (std::cmp::Reverse<u64>, u32) {
-        (std::cmp::Reverse((u64::from(self.size_high) << 32) | u64::from(self.size_low)), self.id)
+        (
+            std::cmp::Reverse((u64::from(self.size_high) << 32) | u64::from(self.size_low)),
+            self.id,
+        )
     }
 }
 

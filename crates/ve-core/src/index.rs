@@ -356,11 +356,17 @@ impl NameStore {
         Cow::Owned(name)
     }
 
-    /// Calls `f` with every name in number order, each decoded over the one before.
-    fn for_each(&self, mut f: impl FnMut(u32, &str)) {
+    /// Calls `f` with every name numbered in `range`, in order, each decoded over the one before.
+    fn for_each_in(&self, range: std::ops::Range<u32>, mut f: impl FnMut(u32, &str)) {
+        let end = range.end.min(self.len);
+        if range.start >= end {
+            return;
+        }
         let mut name = String::new();
-        let mut at = NamePos::default();
-        while at.n < self.len {
+        let Some(mut at) = self.block_start(range.start) else {
+            return;
+        };
+        while at.n < end {
             if (at.n as usize).is_multiple_of(NAME_BLOCK) {
                 match self.block_start(at.n) {
                     Some(start) => at = start,
@@ -371,7 +377,9 @@ impl NameStore {
             if self.step(&mut at, &mut name, 0).is_none() {
                 return;
             }
-            f(n, &name);
+            if n >= range.start {
+                f(n, &name);
+            }
         }
     }
 
@@ -456,12 +464,21 @@ fn spread(hash: u32) -> u64 {
 }
 
 /// The names of an Index, with what interning a name needs.
+///
+/// Every name differs from the others in a saved Index. In memory a name inserted since the
+/// Index was loaded (or since [`Index::idle`]) may repeat an older one: deduplicating against
+/// every name needs a lookup over all of them, which costs more than the few repeated names do.
+/// Saving stores each name once again.
 #[derive(Default, Serialize, Deserialize)]
 struct Names {
     store: NameStore,
-    /// Hash and number by name. Only inserting needs it: built by the first [`Names::intern`]
-    /// after a load, dropped by [`Index::idle`]. The hash is kept so that growing the table
-    /// decodes no names.
+    /// The names below this number differ from each other; a later one may repeat one of them.
+    #[serde(skip)]
+    distinct: u32,
+    /// Hash and number by name, over the names from `distinct` on, which differ from each
+    /// other. Only inserting needs it: built by the first [`Names::intern`] after a load or an
+    /// [`Index::idle`], dropped by `idle`. The hash is kept so that growing the table decodes
+    /// no names.
     #[serde(skip)]
     lookup: Option<(RandomState, HashTable<(u32, u32)>)>,
     /// Where a name met in `lookup` is decoded to compare it.
@@ -474,13 +491,18 @@ impl Names {
         self.store.len()
     }
 
-    /// The number of `name`, adding it if new.
+    /// The number of `name`, adding it if no name from `distinct` on is the same.
     fn intern(&mut self, name: &str) -> u32 {
-        let Names { store, lookup, scratch } = self;
+        let Names {
+            store,
+            distinct,
+            lookup,
+            scratch,
+        } = self;
         let (state, table) = lookup.get_or_insert_with(|| {
             let state = RandomState::new();
-            let mut table = HashTable::with_capacity(store.len());
-            store.for_each(|n, name| {
+            let mut table = HashTable::with_capacity(store.len() - *distinct as usize);
+            store.for_each_in(*distinct..store.len, |n, name| {
                 let hash = state.hash_one(name) as u32;
                 table.insert_unique(spread(hash), (hash, n), |&(h, _)| spread(h));
             });
@@ -503,6 +525,51 @@ impl Names {
                 n
             }
         }
+    }
+
+    /// Drops the lookup. Built from `distinct` = 0 it covered every name, which then all differ.
+    fn drop_lookup(&mut self) {
+        if self.lookup.take().is_some() && self.distinct == 0 {
+            self.distinct = self.len() as u32;
+        }
+    }
+
+    /// For each name from `distinct` on, in order, the first number with the same text; names
+    /// below `distinct` are their own first. Empty, and no name is hashed, when there is no
+    /// later name.
+    fn first_numbers(&self) -> Vec<u32> {
+        let later = self.distinct..self.len() as u32;
+        if later.is_empty() {
+            return Vec::new();
+        }
+        // The later names are few (inserted since a load), so each is decoded where it is used.
+        let get = |n: u32| self.store.get(n);
+        let state = RandomState::new();
+        let hash = |n: u32| state.hash_one(&*get(n));
+        // One number per text among the later names: the first of them.
+        let mut table: HashTable<u32> = HashTable::with_capacity(later.len());
+        let mut first = Vec::with_capacity(later.len());
+        for n in later {
+            match table.entry(hash(n), |&m| get(m) == get(n), |&m| hash(m)) {
+                hashbrown::hash_table::Entry::Occupied(e) => first.push(*e.get()),
+                hashbrown::hash_table::Entry::Vacant(e) => {
+                    e.insert(n);
+                    first.push(n);
+                }
+            }
+        }
+        // An earlier name with the same text comes before them all.
+        self.store.for_each_in(0..self.distinct, |n, name| {
+            if let Some(m) = table.find_mut(state.hash_one(name), |&m| *get(m) == *name) {
+                *m = n;
+            }
+        });
+        for f in &mut first {
+            *f = *table
+                .find(hash(*f), |&m| get(m) == get(*f))
+                .expect("every later name is in the table");
+        }
+        first
     }
 }
 
@@ -1112,29 +1179,37 @@ impl Index {
     /// write lock for a frame or two, so it is done only after real growth (a first scan),
     /// not after a Catch-up that added a few Entries to a loaded Index.
     pub fn idle(&mut self) {
-        self.names.lookup = None;
+        self.names.drop_lookup();
         let grown = |len: usize, capacity: usize| capacity > len + len / 4;
         if grown(self.parent.len(), self.parent.capacity()) {
-            self.parent.shrink_to_fit();
-            self.name.shrink_to_fit();
-            self.flags.shrink_to_fit();
-            self.logical.shrink_to_fit();
-            self.on_disk.shrink_to_fit();
-            self.modified.shrink_to_fit();
-            self.created.shrink_to_fit();
-            self.key.shrink_to_fit();
-            self.owner.shrink_to_fit();
-            self.dirs.shrink_to_fit();
-            self.child_first.shrink_to_fit();
-            self.child_count.shrink_to_fit();
+            self.shrink_columns();
         }
-        let store = &mut self.names.store;
-        if grown(store.text.len(), store.text.capacity()) {
-            store.blocks.shrink_to_fit();
-            store.lengths.0.shrink_to_fit();
-            store.text.shrink_to_fit();
+        if grown(self.names.store.text.len(), self.names.store.text.capacity()) {
+            self.shrink_names();
         }
         self.extra_children.shrink_to_fit();
+    }
+
+    fn shrink_columns(&mut self) {
+        self.parent.shrink_to_fit();
+        self.name.shrink_to_fit();
+        self.flags.shrink_to_fit();
+        self.logical.shrink_to_fit();
+        self.on_disk.shrink_to_fit();
+        self.modified.shrink_to_fit();
+        self.created.shrink_to_fit();
+        self.key.shrink_to_fit();
+        self.owner.shrink_to_fit();
+        self.dirs.shrink_to_fit();
+        self.child_first.shrink_to_fit();
+        self.child_count.shrink_to_fit();
+    }
+
+    fn shrink_names(&mut self) {
+        let store = &mut self.names.store;
+        store.blocks.shrink_to_fit();
+        store.lengths.0.shrink_to_fit();
+        store.text.shrink_to_fit();
     }
 
     #[inline]
@@ -1468,11 +1543,14 @@ impl Index {
     }
 
     /// The live Entries in the order a compacted copy would number them, and the volumes with
-    /// their roots renumbered: everything [`SaveView`] needs, at 8 bytes per Entry rather than a
-    /// second Index.
+    /// their roots renumbered: everything [`SaveView`] needs, at 4 bytes per Entry and 8 per
+    /// folder rather than a second Index.
     fn save_view(&self) -> SaveView<'_> {
         let mut order: Vec<u32> = Vec::with_capacity(self.live);
-        let mut new_id = vec![NO_PARENT; self.capacity()];
+        // The walk numbers a folder's children one after another when it pops the folder, so a
+        // child's new parent and a folder's first child are known per folder, not per Entry.
+        let mut folder_id = vec![NO_PARENT; self.folder_slots()];
+        let mut first_child = vec![0; self.folder_slots()];
         let mut volumes = Vec::with_capacity(self.volumes.len());
         for volume in self.volumes.iter() {
             let Some(volume) = volume else {
@@ -1481,25 +1559,32 @@ impl Index {
             };
             let root = EntryId(order.len() as u32);
             let mut number = |old: EntryId, order: &mut Vec<u32>| {
-                new_id[old.index()] = order.len() as u32;
+                if let Some(slot) = self.folder_slot(old) {
+                    folder_id[slot] = order.len() as u32;
+                }
                 order.push(old.0);
             };
             number(volume.root, &mut order);
             volumes.push(Some(Volume { root, ..volume.clone() }));
             let mut stack = vec![volume.root];
             while let Some(old) = stack.pop() {
+                let first = order.len() as u32;
                 for child in self.children(old) {
                     number(child, &mut order);
                     if self.is_dir(child) {
                         stack.push(child);
                     }
                 }
+                if order.len() as u32 > first {
+                    first_child[self.dirs.rank(old.index())] = first;
+                }
             }
         }
         SaveView {
             index: self,
             order,
-            new_id,
+            folder_id,
+            first_child,
             volumes,
         }
     }
@@ -1558,6 +1643,11 @@ impl Index {
         }
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         index.owners_stale = version < 8;
+        // A saved Index stores each name once; read by doubling, the columns hold spare room.
+        index.names.lookup = None;
+        index.names.distinct = index.names.len() as u32;
+        index.shrink_columns();
+        index.shrink_names();
         index.touch();
         Ok(index)
     }
@@ -1599,8 +1689,10 @@ struct SaveView<'a> {
     index: &'a Index,
     /// Old ids, in new id order.
     order: Vec<u32>,
-    /// New id by old id; `NO_PARENT` for Entries not saved.
-    new_id: Vec<u32>,
+    /// The new id of each folder by its slot; `NO_PARENT` for folders not saved.
+    folder_id: Vec<u32>,
+    /// The new id of each folder's first child by its slot; 0 for none, as a compacted copy has.
+    first_child: Vec<u32>,
     volumes: Vec<Option<Volume>>,
 }
 
@@ -1612,27 +1704,32 @@ impl Serialize for SaveView<'_> {
         let folders = rows.clone().filter(|&o| ix.dirs.contains(o));
         let parent = rows.clone().map(|o| match ix.parent[o] {
             NO_PARENT => NO_PARENT,
-            p => self.new_id[p as usize],
+            p => self.folder_id[ix.dirs.rank(p as usize)],
         });
 
-        // Names are numbered in order of first use, as inserting them one by one would.
+        // Names are numbered in order of first use, as inserting them one by one would; a name
+        // repeated since the load is the same name.
+        let first = ix.names.first_numbers();
+        let distinct = ix.names.distinct;
+        let name_of = |o: usize| match ix.name[o] {
+            old if old < distinct => old,
+            old => first[(old - distinct) as usize],
+        };
         let mut new_name = vec![u32::MAX; ix.names.len()];
         let mut name_order: Vec<u32> = Vec::new();
         for o in rows.clone() {
-            let old = ix.name[o];
+            let old = name_of(o);
             if new_name[old as usize] == u32::MAX {
                 new_name[old as usize] = name_order.len() as u32;
                 name_order.push(old);
             }
         }
-        let name = rows.clone().map(|o| new_name[ix.name[o] as usize]);
+        let name = rows.clone().map(|o| new_name[name_of(o) as usize]);
 
         let mut dirs = Rank::default();
         rows.clone().for_each(|o| dirs.push(ix.dirs.contains(o)));
         // Children were numbered consecutively, from the first one met.
-        let child_first = folders
-            .clone()
-            .map(|o| ix.children(EntryId(o as u32)).next().map_or(0, |c| self.new_id[c.index()]));
+        let child_first = folders.clone().map(|o| self.first_child[ix.dirs.rank(o)]);
         let child_count = folders.clone().map(|o| ix.children(EntryId(o as u32)).count() as u32);
 
         // Owners are numbered in order of first use too; unreferenced ones are dropped.
@@ -2062,8 +2159,9 @@ mod tests {
         assert_eq!(index.names.len(), 5, "/v, a, b, only-here, same.txt");
         index.idle();
         assert!(index.names.lookup.is_none());
+        // A name inserted after idle() is stored again until the save, which stores it once.
         index.insert(a, "b", meta(false, 5));
-        assert_eq!(index.names.len(), 5, "an interned name is found again after idle()");
+        assert_eq!(index.names.len(), 6, "/v, a, b, only-here, same.txt, b");
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("index.bin");
@@ -2072,6 +2170,54 @@ mod tests {
         assert_eq!(back.names.len(), 4, "the removed Entry's name is not saved");
         assert_eq!(back.live_count(), 6);
         assert_eq!(sorted_names(&back, back.find_path(Path::new("/v/a")).unwrap()), ["b", "same.txt"]);
+    }
+
+    #[test]
+    fn names_inserted_after_a_load_are_saved_once_as_a_compacted_copy_holds_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.bin");
+        churned().save(&path).unwrap();
+        let mut index = Index::load(&path).unwrap();
+        let a = index.find_path(Path::new("/v/a")).unwrap();
+        let b = index.find_path(Path::new("/v/b")).unwrap();
+        // Names the loaded Index holds, and one new name twice.
+        index.insert(b, "big", meta(false, 9));
+        index.insert(a, "new", meta(false, 10));
+        let moved = index.insert(b, "new", meta(true, 11));
+        index.rename(moved, b, "a");
+        index.idle();
+        index.insert(moved, "new", meta(false, 12));
+        assert_eq!(
+            bincode::serialize(&index.save_view()).unwrap(),
+            bincode::serialize(&index.compacted()).unwrap()
+        );
+        index.save(&path).unwrap();
+        let back = Index::load(&path).unwrap();
+        assert_eq!(back.names.len(), 8, "/v, a, b, big, renamed, file, /w, new");
+        assert_eq!(sorted_names(&back, back.find_path(Path::new("/v/b")).unwrap()), ["a", "big"]);
+    }
+
+    #[test]
+    fn a_loaded_index_holds_no_spare_capacity() {
+        let mut index = Index::new();
+        let v = index.add_volume(Path::new("/v"), "ext4", "uuid", meta(true, 0), SyncState::Walk);
+        let root = index.volume(v).unwrap().root;
+        // More than serde reserves up front (1 MiB of a column), so a column would grow.
+        for n in 0..150_000 {
+            let dir = index.insert(root, &format!("d{n}"), meta(true, 0));
+            index.insert(dir, &format!("f{n}"), meta(false, n));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.bin");
+        index.save(&path).unwrap();
+        let back = Index::load(&path).unwrap();
+        assert_eq!(back.parent.capacity(), back.parent.len());
+        assert_eq!(back.name.capacity(), back.name.len());
+        assert_eq!(back.child_first.capacity(), back.child_first.len());
+        let store = &back.names.store;
+        assert_eq!(store.text.capacity(), store.text.len());
+        assert_eq!(store.blocks.capacity(), store.blocks.len());
+        assert_eq!(store.lengths.0.capacity(), store.lengths.0.len());
     }
 
     fn owner(kind: OwnerKind, name: &str) -> Owner {
@@ -2158,7 +2304,7 @@ mod tests {
             starts: vec![0],
             bytes: String::new(),
         };
-        index.names.store.for_each(|_, name| {
+        index.names.store.for_each_in(0..index.names.store.len, |_, name| {
             old.bytes.push_str(name);
             old.starts.push(old.bytes.len() as u32);
         });
@@ -2224,7 +2370,8 @@ mod tests {
         let mut more = vec![String::from("IMG_20240040.jpg"), "IMG_20240003.jpg".into(), "日本語".into()];
         let before = back.names.len();
         let more_ids: Vec<EntryId> = more.iter().map(|n| back.insert(root, n, meta(false, 2))).collect();
-        assert_eq!(back.names.len(), before + 2, "a name already stored keeps its number");
+        // A name the load read is stored again until the save, which stores each name once.
+        assert_eq!(back.names.len(), before + 3);
         assert_names(&back, &more_ids, &more);
         let mut all = names;
         all.append(&mut more);

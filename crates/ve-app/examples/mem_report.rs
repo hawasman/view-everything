@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
-use ve_core::{BitSet, CategoryMap, Index, Query, QueryContext};
+use ve_core::{BitSet, CategoryMap, EntryMeta, Index, Query, QueryContext};
 use ve_engine::view::{FileOrder, View};
 use ve_scan::SharedIndex;
 use ve_scan::duplicates::{self, HashCache, HashProgress};
@@ -190,6 +190,26 @@ fn main() {
     index.idle();
     report.row("Index::idle (drops load slack)");
 
+    // Saved again unchanged, the Index is the file it was loaded from.
+    let saved = format!("{path}.mem-report-save");
+    report.start();
+    index.save(Path::new(&saved)).expect("save the Index");
+    report.row("Index::save, unchanged");
+    let same = std::fs::read(&path).ok() == std::fs::read(&saved).ok();
+
+    // Inserts with no Sync around them, as Live and journal polls make: no idle() follows.
+    report.start();
+    let root = index.volumes().next().map(|(_, v)| v.root).expect("a Location");
+    for n in 0..1000 {
+        index.insert(root, &format!("mem-report-{n}.new"), EntryMeta::default());
+    }
+    report.row("1,000 quiet inserts (no idle)");
+
+    report.start();
+    index.save(Path::new(&saved)).expect("save the Index");
+    report.row("Index::save after the inserts");
+    let _ = std::fs::remove_file(&saved);
+
     let shared = SharedIndex::new(index);
     let mut order = FileOrder::default();
     report.start();
@@ -295,6 +315,7 @@ fn main() {
 
     println!();
     println!("Category sums of the empty-Query View: {category_bytes} bytes");
+    println!("Saved unchanged, byte for byte the file loaded: {same}");
     println!();
     println!("Large allocations made by Index::load, in order (columns in field order):");
     let index = shared.read();

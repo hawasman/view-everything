@@ -263,7 +263,11 @@ fn sizes_held_twice(index: &SharedIndex, roots: impl Iterator<Item = EntryId> + 
     let mut sizes = Vec::with_capacity(count);
     walk(&mut |_, size| sizes.push(size));
     sizes.sort_unstable();
-    let mut held_twice: Vec<u64> = sizes.chunk_by(|a, b| a == b).filter(|run| run.len() > 1).map(|run| run[0]).collect();
+    let mut held_twice: Vec<u64> = sizes
+        .chunk_by(|a, b| a == b)
+        .filter(|run| run.len() > 1)
+        .map(|run| run[0])
+        .collect();
     held_twice.shrink_to_fit();
     held_twice
 }

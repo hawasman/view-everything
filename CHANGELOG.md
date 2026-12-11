@@ -30,6 +30,7 @@
 
 ### Index format
 - Entry names take less memory: in each block of 16 names, a name keeps only what differs from the one before it ([ADR-0017](docs/adr/0017-index-names-are-front-coded-in-blocks.md)). The Index is now format 9. An Index saved by v0.3.0-rc.1 or earlier (format 5 to 8) is converted once when loaded, without a new Sync; v0.3.0-rc.1 can't read a file saved by this version.
+- Less memory for a large Index: a loaded Index holds no spare room; inserting after a load (Catch-up, Live, NTFS journal polls) no longer builds a lookup over every name; sorting the files for Browse uses an exact-size, unstable sort, and the empty Query's list shares that order instead of copying it; saving no longer keeps a new id for every Entry. The Duplicate search counts sizes before building its candidates, so a large Index with few shared sizes holds far less while it runs.
 
 ## v0.3.0-rc.1
 
