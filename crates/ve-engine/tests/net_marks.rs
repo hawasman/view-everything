@@ -156,3 +156,24 @@ fn new_programs_and_destinations_are_marked_once() {
         "Steam's Destinations come with it; firefox's is not new"
     );
 }
+
+#[test]
+fn fixture_traffic_given_to_a_running_app_is_marked_after_its_own_minutes() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = 1_800_000_000;
+    let (perf, net) = net_over(dir.path());
+    // The app has recorded and folded a minute of its own, newer than the fixture's.
+    write(dir.path(), &[minute(now - 120, &[("/usr/bin/firefox", "10.0.0.1", MB, 0)])]);
+    assert_eq!(net.spikes(now - 86_400 + 1, now), vec![]);
+
+    perf.import_minutes(&ve_engine::net::fixture::minutes(now)).unwrap();
+    net.refold_marks();
+    let spikes = net.spikes(now - 86_400 + 1, now);
+    assert_eq!(spikes.len(), 1, "{spikes:?}");
+    assert_eq!(&*spikes[0].top.as_ref().unwrap().program, ve_engine::net::fixture::STORE);
+    let new = net.new_marks(now - 86_400 + 1, now);
+    assert!(
+        new.iter()
+            .any(|n| &*n.program == ve_engine::net::fixture::BACKUP && n.destination.is_none())
+    );
+}
