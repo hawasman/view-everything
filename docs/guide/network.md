@@ -34,6 +34,14 @@ Counting UDP and every user's processes needs root, so it is opt-in: Network's o
 - It is recorded as the **Traffic helper** Permission; revoking it in **Settings → Permissions** stops the helper, and Traffic is TCP only again. If you deny the password prompt, the Permission is not kept and the app says so.
 - It is installed by the AUR package in `/usr/libexec/view-everything/`. It cannot work from the AppImage, because root cannot read inside it.
 
+### Destination names: what the Program asked for (Linux, systemd-resolved)
+
+A Destination is named by its reverse-DNS (PTR) name, which is often a hosting provider's machine name rather than the site. Where `systemd-resolved` is the system's resolver (`/etc/resolv.conf` names `127.0.0.53`), granting its query monitor once, in the same flow as the administrator button, names each Destination by the name a Program asked DNS for instead: `example.com` rather than `a23-45-67-89.deploy.example.net`.
+
+- The app runs `resolvectl monitor` while the app runs; systemd-resolved asks through polkit whether you allow it. It sees every DNS answer the resolver gives, and remembers which name was answered with which address, and when; a Destination at a Moment takes the name last answered for its address up to then.
+- It is recorded as the **Requested names monitor** Permission (on `systemd-resolved`); revoking it in **Settings → Permissions** stops the monitor and forgets the names, and Destinations show reverse-DNS names again.
+- Nothing prompts when the page opens. Without systemd-resolved, or without the Permission, reverse-DNS names stay. There is no location lookup (GeoIP).
+
 ## Connections
 
 **Connections** lists every open TCP and UDP socket, IPv4 and IPv6: protocol, local and remote address, state and the process holding it, with its PID. Open conversations come first, then ones opening and closing, then listening ports and UDP sockets waiting for anyone ("open"), then closed ones the kernel is finishing ("time wait").
