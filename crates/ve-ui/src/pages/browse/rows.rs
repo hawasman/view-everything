@@ -1,5 +1,6 @@
 //! Browse's two lists as `table::Rows`: the flat list (every Entry the Query matches, largest
-//! first) and the tree (the Locations, and under every open folder what the Query leaves in it).
+//! first) and the tree (the Locations, and under every open folder what the Query leaves in it;
+//! while comparing with a Snapshot, a Change column and the folders gone since as `(removed)`).
 //!
 //! Neither reads the Index on the UI thread. The flat list can hold every Entry of the Index, so
 //! its cells are read for the rows in view only, by a loader thread, and kept in a bounded cache
@@ -13,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering as Atomic};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
+use ve_core::snapshot::Comparison;
 use ve_core::{EntryId, Index};
 use ve_engine::Shared;
 use ve_engine::format::{count, size};
@@ -48,12 +50,27 @@ pub const FLAT_COLUMNS: &[Column] = &[
 
 pub const TREE_COLUMNS: &[Column] = &[
     column("Name", None, false, false),
-    column("On disk", Some(80.0), true, false),
-    column("Size", Some(80.0), true, false),
-    column("%", Some(96.0), true, true),
-    column("Files", Some(72.0), true, false),
-    column("Modified", Some(128.0), false, false),
+    column("On disk", Some(76.0), true, false),
+    column("Size", Some(76.0), true, false),
+    column("%", Some(88.0), true, true),
+    column("Files", Some(64.0), true, false),
+    column("Modified", Some(120.0), false, false),
 ];
+
+/// The tree's columns while comparing with a Snapshot: Change last.
+pub const TREE_COLUMNS_CHANGE: &[Column] = &[
+    column("Name", None, false, false),
+    column("On disk", Some(76.0), true, false),
+    column("Size", Some(76.0), true, false),
+    column("%", Some(88.0), true, true),
+    column("Files", Some(64.0), true, false),
+    column("Modified", Some(120.0), false, false),
+    column("Change", Some(112.0), true, false),
+];
+
+/// The Change column's place in [`TREE_COLUMNS_CHANGE`].
+#[cfg(test)]
+pub const CHANGE_COL: usize = 6;
 
 /// How a new tree is ordered until a header is clicked: On disk, largest first.
 pub const TREE_SORT: Sort = Sort { col: 1, descending: true };
@@ -292,15 +309,19 @@ impl Rows for FlatRows {
 /// One tree row.
 #[derive(Clone, Debug)]
 pub struct TreeRow {
+    /// The Entry; for a `(removed)` row, the folder it was in (it stands for no Entry).
     pub entry: EntryId,
+    /// A folder the Snapshot compared with had and the Index no longer has.
+    pub gone: bool,
     /// The row of its folder, `None` for a Location.
     parent: Option<u32>,
     depth: u16,
     open: Option<bool>,
-    cells: [String; 6],
+    /// The cells of [`TREE_COLUMNS_CHANGE`]; the last is blank while not comparing.
+    cells: [String; 7],
     /// What each column sorts by: name, then the numbers.
     name_key: String,
-    numbers: [i64; 5],
+    numbers: [i64; 6],
     share: f32,
     pub path: String,
 }
@@ -312,6 +333,17 @@ pub struct TreeRows {
 }
 
 impl TreeRows {
+    /// The Entry of row `id`, then those of the folders above it in the tree, nearest first;
+    /// empty for a `(removed)` row.
+    pub fn ancestry(&self, id: u32) -> Vec<EntryId> {
+        if self.rows.get(id as usize).is_none_or(|r| r.gone) {
+            return Vec::new();
+        }
+        std::iter::successors(Some(id), |&i| self.rows[i as usize].parent)
+            .map(|i| self.rows[i as usize].entry)
+            .collect()
+    }
+
     /// The rows in tree order with siblings ordered by `by`: every folder's rows follow it.
     fn order(&self, by: Sort) -> Vec<u32> {
         let mut children: Vec<Vec<u32>> = vec![Vec::new(); self.rows.len()];
@@ -326,7 +358,7 @@ impl TreeRows {
             let (x, y) = (&self.rows[*a as usize], &self.rows[*b as usize]);
             let o = match by.col {
                 0 => x.name_key.cmp(&y.name_key),
-                c => x.numbers[(c - 1).min(4)].cmp(&y.numbers[(c - 1).min(4)]),
+                c => x.numbers[(c - 1).min(5)].cmp(&y.numbers[(c - 1).min(5)]),
             };
             if by.descending { o.reverse() } else { o }.then(a.cmp(b))
         };
@@ -407,6 +439,8 @@ pub struct TreeAsk {
     /// The Entries selected now and the cursor's, to select again.
     pub selected: Vec<EntryId>,
     pub cursor: Option<EntryId>,
+    /// Compare with: the Index compared with a Snapshot, for the Change column.
+    pub comparison: Option<Arc<Comparison>>,
 }
 
 /// A built tree, and what to select in it.
@@ -432,6 +466,7 @@ pub fn build_tree(index: &ve_scan::SharedIndex, ask: TreeAsk) -> TreeBuilt {
         reveal,
         selected,
         cursor,
+        comparison,
     } = ask;
     let mut focus = None;
     if new_query {
@@ -453,8 +488,14 @@ pub fn build_tree(index: &ve_scan::SharedIndex, ask: TreeAsk) -> TreeBuilt {
     if let Some(id) = reveal.filter(|&id| index.is_live(id)) {
         expanded.extend(std::iter::successors(index.parent(id), |&p| index.parent(p)));
     }
-    let rows = list(&index, &view, &expanded).ordered(sort);
-    let at: HashMap<EntryId, u32> = rows.rows.iter().enumerate().map(|(i, r)| (r.entry, i as u32)).collect();
+    let rows = list(&index, &view, &expanded, comparison.as_deref()).ordered(sort);
+    let at: HashMap<EntryId, u32> = rows
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| !r.gone)
+        .map(|(i, r)| (r.entry, i as u32))
+        .collect();
     let (select, cursor) = match reveal.and_then(|id| at.get(&id).copied()) {
         Some(row) => (vec![row], Some(row)),
         None => (
@@ -477,20 +518,55 @@ pub fn build_tree(index: &ve_scan::SharedIndex, ask: TreeAsk) -> TreeBuilt {
 }
 
 /// The rows: every Location, and the children the Query shows of each open folder, depth first.
-fn list(index: &Index, view: &View, expanded: &HashSet<EntryId>) -> TreeRows {
+/// With a comparison and no Query, the folders the Snapshot had there and are gone are among them.
+fn list(index: &Index, view: &View, expanded: &HashSet<EntryId>, comparison: Option<&Comparison>) -> TreeRows {
     let mut rows = Vec::new();
+    // Removed folders show in an unfiltered tree only: a Query's sizes are not the Snapshot's.
+    let removed = comparison.filter(|_| view.query.trim().is_empty());
+    if let Some(c) = removed {
+        rows.extend(c.removed_roots().iter().map(|r| gone_row(r, EntryId(0), None, 0)));
+    }
     let roots: Vec<EntryId> = index.volumes().map(|(_, v)| v.root).collect();
     let mut stack: Vec<(EntryId, Option<u32>, u16)> = shown(index, view, roots).into_iter().rev().map(|id| (id, None, 0)).collect();
     while let Some((id, parent, depth)) = stack.pop() {
         let row = rows.len() as u32;
         let children = shown(index, view, index.children(id).collect());
-        let open = (!children.is_empty()).then(|| expanded.contains(&id));
-        rows.push(tree_row(index, view, id, parent, depth, open));
+        let gone = removed.map_or(&[][..], |c| c.removed_in(id));
+        let open = (!children.is_empty() || !gone.is_empty()).then(|| expanded.contains(&id));
+        rows.push(tree_row(index, view, comparison, id, parent, depth, open));
         if open == Some(true) {
+            // Their place among their siblings is the order's to find.
+            rows.extend(gone.iter().map(|r| gone_row(r, id, Some(row), depth + 1)));
             stack.extend(children.into_iter().rev().map(|c| (c, Some(row), depth + 1)));
         }
     }
     TreeRows { rows }
+}
+
+/// A `(removed)` row: a folder of `parent` (row `parent_row`) the Snapshot had. It has no size
+/// now, so it ranks by its Change alone.
+fn gone_row(r: &ve_core::snapshot::Removed, parent: EntryId, parent_row: Option<u32>, depth: u16) -> TreeRow {
+    let name = format!("{} (removed)", r.name);
+    TreeRow {
+        entry: parent,
+        gone: true,
+        parent: parent_row,
+        depth,
+        open: None,
+        cells: [
+            name.clone(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            format!("−{}", size(r.on_disk)),
+        ],
+        name_key: name.to_lowercase(),
+        numbers: [0, 0, 0, -1, 0, -(r.on_disk as i64)],
+        share: 0.0,
+        path: String::new(),
+    }
 }
 
 /// `ids` the Query leaves in the tree.
@@ -499,7 +575,15 @@ fn shown(index: &Index, view: &View, mut ids: Vec<EntryId>) -> Vec<EntryId> {
     ids
 }
 
-fn tree_row(index: &Index, view: &View, id: EntryId, parent: Option<u32>, depth: u16, open: Option<bool>) -> TreeRow {
+fn tree_row(
+    index: &Index,
+    view: &View,
+    comparison: Option<&Comparison>,
+    id: EntryId,
+    parent: Option<u32>,
+    depth: u16,
+    open: Option<bool>,
+) -> TreeRow {
     let totals = view.filter.totals(index, id);
     let whole = match index.parent(id) {
         Some(p) => view.filter.totals(index, p).on_disk,
@@ -509,8 +593,10 @@ fn tree_row(index: &Index, view: &View, id: EntryId, parent: Option<u32>, depth:
     let name = index.display_name(id).into_owned();
     let nanos = index.modified(id);
     let file_count = if index.is_dir(id) { totals.files as i64 } else { -1 };
+    let change = comparison.and_then(|c| c.change(index, id));
     TreeRow {
         entry: id,
+        gone: false,
         parent,
         depth,
         open,
@@ -521,6 +607,7 @@ fn tree_row(index: &Index, view: &View, id: EntryId, parent: Option<u32>, depth:
             format!("{:.1}%", share * 100.0),
             files(index, id, totals.files),
             modified(nanos),
+            change.map(ve_ui_model::compare::change_text).unwrap_or_default(),
         ],
         name_key: name.to_lowercase(),
         numbers: [
@@ -529,6 +616,7 @@ fn tree_row(index: &Index, view: &View, id: EntryId, parent: Option<u32>, depth:
             totals.on_disk as i64,
             file_count,
             nanos,
+            change.map_or(0, |c| c.on_disk),
         ],
         share: share as f32,
         path: index.path(id).display().to_string(),
@@ -554,6 +642,7 @@ pub fn scene_tree(rows: &[SceneRow]) -> TreeRows {
         };
         out.push(TreeRow {
             entry: EntryId(i as u32),
+            gone: false,
             parent,
             depth,
             open,
@@ -564,9 +653,17 @@ pub fn scene_tree(rows: &[SceneRow]) -> TreeRows {
                 format!("{:.1}%", share * 100.0),
                 if open.is_some() { count(files) } else { String::new() },
                 modified(nanos),
+                String::new(),
             ],
             name_key: name.to_lowercase(),
-            numbers: [on_disk as i64, (on_disk - on_disk / 16) as i64, on_disk as i64, files as i64, nanos],
+            numbers: [
+                on_disk as i64,
+                (on_disk - on_disk / 16) as i64,
+                on_disk as i64,
+                files as i64,
+                nanos,
+                0,
+            ],
             share: share as f32,
             path,
         });
