@@ -117,10 +117,21 @@ pub struct Rules {
     pub errors: Vec<String>,
 }
 
+/// The built-in rules for platform `os` (as in `std::env::consts::OS`). Fixtures that name
+/// rules pick one platform here, so they hold the same rules on every platform they run on.
+pub fn builtin(os: &str) -> Rules {
+    parse(
+        BUILTIN,
+        "built-in rules",
+        os,
+        &QueryContext::new(CategoryMap::builtin(), chrono::Local::now()),
+    )
+}
+
 /// The built-in rules, then the ones in the user's `cleanup.toml` (when there is one).
 pub fn load(user_file: Option<&Path>) -> Rules {
     let context = QueryContext::new(CategoryMap::builtin(), chrono::Local::now());
-    let mut rules = parse(BUILTIN, "built-in rules", std::env::consts::OS, &context);
+    let mut rules = builtin(std::env::consts::OS);
     if let Some(path) = user_file {
         match std::fs::read_to_string(path) {
             Ok(text) => {
@@ -879,10 +890,6 @@ mod tests {
 
     fn context() -> QueryContext {
         QueryContext::new(CategoryMap::builtin(), chrono::Local::now())
-    }
-
-    fn builtin(os: &str) -> Rules {
-        parse(BUILTIN, "built-in rules", os, &context())
     }
 
     fn rule(name: &str) -> Arc<Rule> {

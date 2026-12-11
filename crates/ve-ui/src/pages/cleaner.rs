@@ -1076,7 +1076,9 @@ fn finished(s: &mut State, outcome: Outcome, admin: bool, tx: &mut Tx) {
 /// a Plan of two, and the output of a Clean that ran a command.
 pub fn scene(s: &mut State) {
     use ve_core::{EntryId, Totals};
-    let rules = ve_engine::cleaner::rules::load(None).rules;
+    // Linux's built-in rules on every platform: the scene's paths and rules are Linux ones, and
+    // some of them (User cache folder, User temp folder) are not built in on Windows.
+    let rules = ve_engine::cleaner::rules::builtin("linux").rules;
     let rule = |name: &str| rules.iter().find(|r| r.name == name).expect("a built-in rule").clone();
     let t = |on_disk: u64, files: u64| Totals {
         logical: on_disk,
