@@ -119,8 +119,8 @@ pub struct View {
     pub complete: bool,
 }
 
-/// The marks' stretch: the Span when there is one, else the range shown.
-fn marked(ask: &Ask, from: i64) -> (i64, i64) {
+/// The stretch whose new marks count: the Span when there is one, else the range shown.
+fn marks_stretch(ask: &Ask, from: i64) -> (i64, i64) {
     ask.span.map_or((from, ask.now), |s| (s.from, s.to))
 }
 
@@ -134,7 +134,7 @@ pub fn read(engine: &Engine, ask: Ask) -> View {
     let spikes = net.spikes(from, to);
     let new = net.new_marks(from, to);
     let sample = net.at(ask.moment);
-    let (mark_from, mark_to) = marked(&ask, from);
+    let (mark_from, mark_to) = marks_stretch(&ask, from);
     let new_in: Vec<&New> = new.iter().filter(|n| (mark_from..=mark_to).contains(&n.time)).collect();
     let mut programs = match ask.span {
         Some(span) => {
@@ -214,12 +214,12 @@ mod tests {
             program: None,
             now: 1_000,
         };
-        assert_eq!(marked(&ask, 10), (10, 1_000));
+        assert_eq!(marks_stretch(&ask, 10), (10, 1_000));
         let ask = Ask {
             span: Some(Span { from: 400, to: 500 }),
             ..ask
         };
-        assert_eq!(marked(&ask, 10), (400, 500));
+        assert_eq!(marks_stretch(&ask, 10), (400, 500));
     }
 
     #[test]

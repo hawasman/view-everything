@@ -430,10 +430,7 @@ fn graph_panel(s: &State, p: &Palette) -> El {
         for (i, spike) in v.spikes.iter().enumerate().skip(newest) {
             let who = spike.top.as_ref().map_or(String::new(), |t| format!(" · {}", t.name()));
             let label = format!("{} · {}{who}", when(spike.from, s.reading.now), size(spike.moved.moved()));
-            let span = ve_engine::ui::Span {
-                from: spike.from,
-                to: spike.to,
-            };
+            let span = graph::span_of(spike);
             let on = s.span == Some(span);
             marks = marks.child(widgets::button(
                 &format!("network/spike/{i}"),
@@ -842,10 +839,7 @@ pub fn scene(s: &mut State) {
         connections: Some(14),
         traffic: None,
     };
-    let span = ve_engine::ui::Span {
-        from: spike.from,
-        to: spike.to,
-    };
+    let span = graph::span_of(&spike);
     let programs = model::Programs {
         list: vec![steam.clone(), firefox],
         seconds: None,
@@ -989,10 +983,7 @@ mod tests {
         assert!(span.to - span.from > 3_600, "{span:?}");
         // A click on the spike's mark, at the top of the graph three hours before its end.
         let spike = rt.state.network.view.spikes[0].clone();
-        let chosen = Some(ve_engine::ui::Span {
-            from: spike.from,
-            to: spike.to,
-        });
+        let chosen = Some(graph::span_of(&spike));
         let ([left, top, w, _], _) = rt.presented("network/graph").unwrap();
         let v = rt.state.network.view.clone();
         let x = left + graph::x_of(spike.from, w, v.from, v.to) + 1.0;

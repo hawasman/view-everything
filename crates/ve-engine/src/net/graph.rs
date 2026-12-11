@@ -9,9 +9,14 @@ use crate::perf;
 use parking_lot::Mutex;
 use std::sync::Arc;
 
-/// The rollups last read for a graph (first and last minute, rollups written then): a page asks
-/// for the same stretch every few seconds, and 30 days of rollups take a while to read.
-type Cached = (i64, i64, u64, Arc<Vec<perf::Minute>>);
+/// The rollups last read for a graph, `first` to `last` (by minute start): a page asks for
+/// the same stretch every few seconds as it slides forward, and 30 days of rollups take a
+/// while to read, so a stretch that only moved on reads only its new minutes.
+struct Cached {
+    first: i64,
+    last: i64,
+    minutes: Arc<Vec<perf::Minute>>,
+}
 
 #[derive(Default)]
 pub(crate) struct GraphCache(Mutex<Option<Cached>>);
@@ -34,8 +39,12 @@ fn add_minute(slices: &mut [Option<Bytes>], time: i64, from: i64, span: i64, rec
         slice_of(time + 59, from, span, slices.len()).min(last),
     );
     let n = (b.saturating_sub(a) + 1) as u64;
-    for at in a..=b.max(a) {
-        add(slices, at, received / n, sent / n);
+    for (i, at) in (a..=b.max(a)).enumerate() {
+        // The last slice takes what does not divide evenly.
+        let last = i as u64 + 1 == n;
+        let (r, s) = (received / n, sent / n);
+        let (r, s) = if last { (r + received % n, s + sent % n) } else { (r, s) };
+        add(slices, at, r, s);
     }
 }
 
@@ -106,8 +115,8 @@ impl Net {
     }
 
     /// The rollups of the minutes from `from` to `to` that are wholly older than the Timeline's
-    /// first second (the seconds count the rest), read again only once the stretch moved or a
-    /// minute was rolled up since.
+    /// first second (the seconds count the rest). A stretch that only slid forward since the
+    /// last call reads only its new minutes.
     fn older_minutes(&self, from: i64, to: i64) -> Arc<Vec<perf::Minute>> {
         let oldest = self.store.timeline(|t| t.range(i64::MIN, i64::MAX).next().map(|(t, _)| t));
         let first = (from + 59).div_euclid(60) * 60;
@@ -118,14 +127,26 @@ impl Net {
         if first > last {
             return Arc::default();
         }
-        let written = self.store.minutes_written();
         let mut cache = self.graph.0.lock();
-        if let Some((_, _, _, minutes)) = cache.as_ref().filter(|c| (c.0, c.1, c.2) == (first, last, written)) {
-            return minutes.clone();
+        match cache.as_mut() {
+            Some(c) if (c.first, c.last) == (first, last) => {}
+            Some(c) if c.first <= first && c.last <= last && first <= c.last + 60 => {
+                let minutes = Arc::make_mut(&mut c.minutes);
+                minutes.retain(|m| m.time >= first);
+                if last > c.last {
+                    minutes.extend(self.store.minutes(c.last + 60, last));
+                }
+                (c.first, c.last) = (first, last);
+            }
+            _ => {
+                *cache = Some(Cached {
+                    first,
+                    last,
+                    minutes: Arc::new(self.store.minutes(first, last)),
+                });
+            }
         }
-        let minutes = Arc::new(self.store.minutes(first, last));
-        *cache = Some((first, last, written, minutes.clone()));
-        minutes
+        cache.as_ref().map_or_else(Arc::default, |c| c.minutes.clone())
     }
 }
 
@@ -150,10 +171,12 @@ mod tests {
     fn a_minute_spreads_over_the_slices_it_covers() {
         // Ten-second slices: a minute covers six of them.
         let mut out = vec![None; 360];
-        add_minute(&mut out, 60, 0, 3600, 600, 60);
+        add_minute(&mut out, 60, 0, 3600, 605, 60);
         let filled: Vec<usize> = (0..360).filter(|&i| out[i].is_some()).collect();
         assert_eq!(filled, [6, 7, 8, 9, 10, 11]);
         assert_eq!(out[6], Some(Bytes { received: 100, sent: 10 }));
+        let total: u64 = out.iter().flatten().map(|b| b.received).sum();
+        assert_eq!(total, 605, "what does not divide evenly is kept");
         // Hour slices: a minute is in one.
         let mut out = vec![None; 24];
         add_minute(&mut out, 7_200, 0, 86_400, 600, 60);

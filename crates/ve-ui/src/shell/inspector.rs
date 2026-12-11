@@ -42,9 +42,10 @@ pub fn view(s: &State, p: &Palette) -> El {
     // then what else the page draws of it.
     let def = pages::def(s.page);
     let more = def.inspector.and_then(|draw| draw(s, p));
-    let Some(facts) = def.facts else {
+    let facts = def.facts.map_or_else(Vec::new, |facts| facts(s));
+    if facts.is_empty() && more.is_none() {
         return panel;
-    };
+    }
     let mut list = col()
         .key("inspector/facts")
         .w_full()
@@ -52,7 +53,7 @@ pub fn view(s: &State, p: &Palette) -> El {
         .min_h(0.0)
         .gap(theme::GAP)
         .scroll(ScrollSpec::default());
-    for (i, (label, value)) in facts(s).into_iter().enumerate() {
+    for (i, (label, value)) in facts.into_iter().enumerate() {
         list = list.child(
             col()
                 .key(format!("inspector/fact/{i}"))

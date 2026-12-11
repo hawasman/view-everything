@@ -155,5 +155,8 @@ mod tests {
         assert!(busiest > 1000 * MB, "the spike stands out of about 60 MB an hour");
         let program = net.program_graph(BACKUP, end - DAY + 1, end + 59, 24);
         assert_eq!(program.iter().flatten().map(|b| b.sent).sum::<u64>(), 5 * MB);
+        // A graph that slid on by an hour reads what a fresh one does.
+        let slid = net.graph(end - DAY + 3_601, end + 3_659, 24);
+        assert_eq!(slid, crate::net::Net::new(&perf).graph(end - DAY + 3_601, end + 3_659, 24));
     }
 }

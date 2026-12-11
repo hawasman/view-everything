@@ -67,7 +67,15 @@ pub fn stepped(spikes: &[Spike], span: Option<Span>, back: bool) -> Option<Span>
         (Some(s), true) => spikes.iter().rev().find(|x| x.from < s.from),
         (Some(s), false) => spikes.iter().find(|x| x.from > s.from),
     };
-    spike.map(|x| Span { from: x.from, to: x.to })
+    spike.map(span_of)
+}
+
+/// The Span a spike covers.
+pub fn span_of(spike: &Spike) -> Span {
+    Span {
+        from: spike.from,
+        to: spike.to,
+    }
 }
 
 /// Sets the Span (or clears it), as `ve ui span` does.
@@ -169,7 +177,7 @@ pub fn view(key: &'static str, s: &State, height: f32, p: &Palette) -> El {
                 Phase::Move => {}
                 Phase::Up if dragged => {}
                 Phase::Up => match spike_at(&hit.spikes, d.x, d.w, from, to) {
-                    Some(x) => set_span(s, Some(Span { from: x.from, to: x.to })),
+                    Some(x) => set_span(s, Some(span_of(x))),
                     None => {
                         let t = time_at(d.x, d.w, from, to);
                         // Only the last hour has seconds to show at a Moment.
