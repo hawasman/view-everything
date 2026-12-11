@@ -42,6 +42,8 @@ pub struct State {
     pub cleaner: crate::pages::cleaner::CleanerState,
     /// The Duplicates arranged by folder, their table and the side kept of each.
     pub duplicates: crate::pages::duplicates::DuplicatesState,
+    /// Work's Tasks, Locations and Proposals.
+    pub work: crate::pages::work::WorkState,
 }
 
 impl Default for State {
@@ -65,6 +67,7 @@ impl Default for State {
             apps: Default::default(),
             cleaner: Default::default(),
             duplicates: Default::default(),
+            work: Default::default(),
         }
     }
 }

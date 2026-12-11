@@ -54,7 +54,15 @@ pub const SCENES: &[Scene] = &[
         on(s, Page::Apps);
         crate::pages::apps::scene(s);
     }),
-    ("work", |s| on(s, Page::Work)),
+    ("work", |s| {
+        on(s, Page::Work);
+        crate::pages::work::scene(s);
+    }),
+    // Work with the waiting Proposal open (#101).
+    ("work-proposal", |s| {
+        on(s, Page::Work);
+        crate::pages::work::scene_proposal(s);
+    }),
     ("settings", |s| {
         on(s, Page::Settings);
         crate::pages::settings::scene(s);

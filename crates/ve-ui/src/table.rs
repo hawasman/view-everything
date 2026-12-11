@@ -48,6 +48,8 @@ const TABLES: &[fn(&mut State) -> Option<&mut Table>] = &[
     |s| s.apps.starts.as_mut(),
     |s| s.cleaner.table.as_mut(),
     |s| s.duplicates.table.as_mut(),
+    |s| s.work.locations.as_mut(),
+    |s| s.work.proposed.as_mut(),
 ];
 
 /// How a page reaches its table from the window's state, in handlers.
