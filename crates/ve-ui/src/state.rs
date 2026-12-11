@@ -1,0 +1,135 @@
+//! What the window holds: the page, the Query, what the Inspector shows, the Moment, and the
+//! latest reading of the Engine ([`Snapshot`]) that the shell's status strip, rail and pages draw.
+
+use std::sync::Arc;
+
+use rune::TextEdit;
+use ve_engine::timeline::Moment;
+use ve_engine::ui::{Page, Selection};
+use ve_engine::{Engine, Phase};
+use ve_ui_model::settings::ThemeChoice;
+
+/// The window's state.
+pub struct State {
+    pub page: Page,
+    /// The Query box.
+    pub query: TextEdit,
+    /// The Query last handed to the Engine, so an edit that changes nothing does nothing.
+    pub sent_query: String,
+    /// What the Inspector shows.
+    pub selection: Option<Selection>,
+    pub moment: Moment,
+    pub theme: ThemeChoice,
+    /// The newest reading of the Engine.
+    pub snapshot: Snapshot,
+    /// Problems found at startup (Settings, the engine socket), shown in the status strip.
+    pub startup_problems: Vec<String>,
+    /// `None` in a headless run: scenes fill [`State::snapshot`] instead.
+    pub engine: Option<Arc<Engine>>,
+}
+
+impl Default for State {
+    fn default() -> State {
+        State {
+            page: Page::Overview,
+            query: TextEdit::new(""),
+            sent_query: String::new(),
+            selection: None,
+            moment: Moment::Live,
+            theme: ThemeChoice::System,
+            snapshot: Snapshot::default(),
+            startup_problems: Vec::new(),
+            engine: None,
+        }
+    }
+}
+
+/// The Sync's part of the status strip.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Stage {
+    #[default]
+    Loading,
+    Syncing {
+        /// The Locations it reads, by name.
+        names: Vec<String>,
+        catching_up: bool,
+        paused: bool,
+        /// Entries read so far, and seconds since it began.
+        read: u64,
+        seconds: u64,
+    },
+    Idle,
+}
+
+/// One reading of the Engine, taken off the UI thread (a Sync holds the Index's write lock
+/// while it applies a batch, and a frame must never wait for it).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    pub stage: Stage,
+    /// `Index::oldest_synced`: `None` with no Locations, `Some(None)` before the first Sync ends.
+    pub oldest_synced: Option<Option<i64>>,
+    pub offline: usize,
+    pub unreadable: u64,
+    pub entries: u64,
+    pub problems: Vec<String>,
+    pub tasks_running: usize,
+    pub locations: usize,
+    /// Performance and Network appear in the rail once they have data (ADR-0015).
+    pub has_performance: bool,
+    pub has_network: bool,
+    /// When the reading was taken, Unix seconds.
+    pub now: i64,
+}
+
+impl Snapshot {
+    /// Reads the Engine now. Takes the Index's read lock: never call it on the UI thread.
+    pub fn read(engine: &Engine) -> Snapshot {
+        let shared = &engine.shared;
+        let status = shared.status.lock().clone();
+        let index = shared.index.read();
+        let stage = match &status.phase {
+            Phase::LoadingIndex => Stage::Loading,
+            Phase::Syncing {
+                volumes,
+                catching_up,
+                started,
+            } => {
+                let names = volumes
+                    .iter()
+                    .map(|m| {
+                        let named = index.volumes().find(|(_, v)| v.mount == *m).and_then(|(_, v)| v.name.clone());
+                        named.unwrap_or_else(|| m.display().to_string())
+                    })
+                    .collect();
+                let kind = if *catching_up {
+                    ve_engine::tasks::TaskKind::CatchUp
+                } else {
+                    ve_engine::tasks::TaskKind::Sync
+                };
+                Stage::Syncing {
+                    names,
+                    catching_up: *catching_up,
+                    paused: shared.tasks.is_paused(kind),
+                    read: shared.progress.entries(),
+                    seconds: started.elapsed().as_secs(),
+                }
+            }
+            Phase::Idle => Stage::Idle,
+        };
+        let mut problems: Vec<String> = status.problems.into_iter().map(|(_, m)| m).collect();
+        problems.extend(shared.query_error.lock().clone());
+        Snapshot {
+            stage,
+            oldest_synced: index.oldest_synced(),
+            offline: index.volumes().filter(|(_, v)| !v.online).count(),
+            unreadable: shared.progress.unreadable(),
+            entries: index.entry_count() as u64,
+            problems,
+            tasks_running: shared.tasks.running_count(),
+            locations: index.volumes().count(),
+            has_performance: engine.perf.has_samples(),
+            has_network: engine.net.has_samples(),
+            now: chrono::Utc::now().timestamp(),
+        }
+    }
+}

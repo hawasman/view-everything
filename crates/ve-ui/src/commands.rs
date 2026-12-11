@@ -1,0 +1,208 @@
+//! The window's commands (`ve_engine::ui`): the rail, the window's keys and `ve ui` over the
+//! engine socket all change the window through [`run`], and `ve ui status` reads it through
+//! [`status`]. None changes data.
+
+use std::path::Path;
+
+use ve_engine::timeline::Moment;
+use ve_engine::ui::{Command, Page, Selection, Status, Target};
+
+use crate::pages;
+use crate::state::State;
+
+/// Runs `command` on the window.
+pub fn run(s: &mut State, command: Command) -> Result<(), String> {
+    match command {
+        Command::Open(page) => open(s, page),
+        Command::Query(text) => {
+            s.query.replace_text(text);
+            query_changed(s);
+        }
+        Command::Select(target) => select(s, target)?,
+        Command::Moment(moment) => s.moment = moment,
+        Command::Status => {}
+    }
+    Ok(())
+}
+
+/// Shows `page`. Leaving a page clears the Inspector (ADR-0015).
+pub fn open(s: &mut State, page: Page) {
+    if s.page != page {
+        s.selection = None;
+    }
+    s.page = page;
+}
+
+/// The Query box's text changed: the Engine runs it, and typing on a page that has no Query
+/// opens Browse (ADR-0015).
+pub fn query_changed(s: &mut State) {
+    if s.query.text == s.sent_query {
+        return;
+    }
+    s.sent_query.clone_from(&s.query.text);
+    if !s.query.text.is_empty() && !pages::def(s.page).has_query {
+        open(s, Page::Browse);
+    }
+    if let Some(engine) = &s.engine {
+        engine.set_query(s.query.text.clone());
+    }
+}
+
+/// Esc: drops the Query's terms but its scope, then the scope too; with no Query, clears the
+/// Inspector. Says whether it did anything.
+pub fn escape(s: &mut State) -> bool {
+    if !s.query.text.is_empty() {
+        let kept = ve_ui_model::scope::keep_scope(&s.query.text);
+        let next = if kept == s.query.text { String::new() } else { kept };
+        let _ = run(s, Command::Query(next));
+        return true;
+    }
+    s.selection.take().is_some()
+}
+
+/// Puts `target` in the Inspector, on the page that lists it.
+fn select(s: &mut State, target: Target) -> Result<(), String> {
+    let Some(engine) = s.engine.clone() else {
+        return Err("no Index is loaded in this window".to_owned());
+    };
+    let (page, selection) = match target {
+        Target::Entry(path) => {
+            let index = engine.shared.index.read();
+            let id = index
+                .find_path(&path)
+                .ok_or_else(|| format!("no Entry at {} in the Index", path.display()))?;
+            let selection = Selection {
+                kind: "Entry",
+                id: index.path(id).display().to_string(),
+                name: index.display_name(id).into_owned(),
+            };
+            (Page::Browse, selection)
+        }
+        Target::Location(name) => {
+            let index = engine.shared.index.read();
+            let mount = Path::new(&name);
+            let volume = index
+                .volumes()
+                .map(|(_, v)| v)
+                .find(|v| v.identity == name || v.mount.as_path() == mount || v.name.as_deref() == Some(name.as_str()))
+                .ok_or_else(|| format!("no Location named {name}"))?;
+            let selection = Selection {
+                kind: "Location",
+                id: volume.identity.clone(),
+                name: volume.name.clone().unwrap_or_else(|| volume.mount.display().to_string()),
+            };
+            (Page::Work, selection)
+        }
+        Target::Task(id) => {
+            let task = engine.shared.tasks.find(id).ok_or_else(|| format!("no Task {id}"))?;
+            let selection = Selection {
+                kind: "Task",
+                id: id.to_string(),
+                name: task.label,
+            };
+            (Page::Work, selection)
+        }
+        Target::Process(pid) => {
+            let table = engine.perf.processes(s.moment);
+            let process = table
+                .as_ref()
+                .and_then(|t| t.by_pid(pid))
+                .ok_or_else(|| format!("no process {pid} at the Moment"))?;
+            let selection = Selection {
+                kind: "Process",
+                id: pid.to_string(),
+                name: process.name.to_string(),
+            };
+            (Page::Performance, selection)
+        }
+    };
+    open(s, page);
+    s.selection = Some(selection);
+    Ok(())
+}
+
+/// The window as `ve ui status` reports it.
+pub fn status(s: &State) -> Status {
+    let mut errors = s.snapshot.problems.clone();
+    errors.extend(s.startup_problems.iter().cloned());
+    Status {
+        page: s.page,
+        query: s.query.text.clone(),
+        selection: s.selection.clone(),
+        // The Browse list arrives with #90; until then nothing selects Entries.
+        selected_entries: 0,
+        moment: s.moment,
+        // The shell opens no dialogs yet.
+        dialogs: Vec::new(),
+        errors,
+    }
+}
+
+/// Whether the window shows Live.
+pub fn is_live(s: &State) -> bool {
+    s.moment == Moment::Live
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_moves_the_page_and_clears_the_inspector() {
+        let mut s = State {
+            selection: Some(Selection {
+                kind: "Task",
+                id: "1".into(),
+                name: "Sync".into(),
+            }),
+            ..State::default()
+        };
+        run(&mut s, Command::Open(Page::Work)).unwrap();
+        assert_eq!(status(&s).page, Page::Work);
+        assert_eq!(s.selection, None);
+    }
+
+    #[test]
+    fn typing_a_query_off_browse_opens_browse() {
+        let mut s = State::default();
+        run(&mut s, Command::Query("ext:pdf".into())).unwrap();
+        let st = status(&s);
+        assert_eq!((st.page, st.query.as_str()), (Page::Browse, "ext:pdf"));
+        // Clearing it stays where it is.
+        run(&mut s, Command::Open(Page::Cleaner)).unwrap();
+        run(&mut s, Command::Query(String::new())).unwrap();
+        assert_eq!(status(&s).page, Page::Cleaner);
+    }
+
+    #[test]
+    fn escape_clears_the_query_then_the_inspector() {
+        let mut s = State::default();
+        run(&mut s, Command::Query("big".into())).unwrap();
+        s.selection = Some(Selection {
+            kind: "Entry",
+            id: "/a".into(),
+            name: "a".into(),
+        });
+        assert!(escape(&mut s));
+        assert_eq!(s.query.text, "");
+        assert!(s.selection.is_some());
+        assert!(escape(&mut s));
+        assert_eq!(s.selection, None);
+        assert!(!escape(&mut s));
+    }
+
+    #[test]
+    fn select_without_an_index_says_why() {
+        let mut s = State::default();
+        let err = run(&mut s, Command::Select(Target::Task(1))).unwrap_err();
+        assert!(err.contains("no Index"), "{err}");
+    }
+
+    #[test]
+    fn moment_moves_and_status_reports_it() {
+        let mut s = State::default();
+        run(&mut s, Command::Moment(Moment::At(5))).unwrap();
+        assert!(!is_live(&s));
+        assert_eq!(status(&s).moment, Moment::At(5));
+    }
+}
