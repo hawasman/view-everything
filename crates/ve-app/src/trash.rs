@@ -361,6 +361,11 @@ impl Trash {
             return;
         }
         let this = self.clone();
+        crate::ui::dialog_opened(if items.len() == 1 {
+            "Move to Trash?"
+        } else {
+            "Move these items to Trash?"
+        });
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let this = this.clone();
             let paths = items.clone();
@@ -379,9 +384,11 @@ impl Trash {
                     "Move these items to Trash?"
                 })
                 .description(format!(
-                    "{} item(s), {} on disk. They can be restored from the Trash, and keep using space until the Trash is emptied.",
-                    items.len(),
-                    format::size(total)
+                    "{}, {} on disk. {} can be restored from the Trash, and keep{} using space until the Trash is emptied.",
+                    format::counted(items.len() as u64, "item"),
+                    format::size(total),
+                    if items.len() == 1 { "It" } else { "They" },
+                    if items.len() == 1 { "s" } else { "" }
                 ))
                 .child(list)
                 .ok_text("Move to Trash")
@@ -399,6 +406,7 @@ impl Trash {
         }
         let this = self.clone();
         let amount = self.size().map_or_else(|| "everything".to_owned(), format::size);
+        crate::ui::dialog_opened("Empty the Trash?");
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let this = this.clone();
             dialog
@@ -419,6 +427,7 @@ impl Trash {
         let paths: Vec<PathBuf> = failures.iter().flat_map(|f| f.admin_paths.iter().flatten().cloned()).collect();
         let command = admin_command(&paths).join(" ");
         let this = self.clone();
+        crate::ui::dialog_opened("Administrator rights needed");
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let this = this.clone();
             let paths = paths.clone();
@@ -491,15 +500,19 @@ impl Trash {
                         let result = empty_trash(&|k, n| task.set_progress(k, Some(n)));
                         task.finish(match &result {
                             Ok(o) if o.failed.is_empty() => {
-                                Outcome::Done(format!("Emptied the Trash ({} item(s))", crate::format::count(o.purged as u64)))
+                                Outcome::Done(format!("Emptied the Trash ({})", crate::format::counted(o.purged as u64, "item")))
                             }
                             Ok(o) => {
                                 let admin = o.failed.iter().filter(|f| f.admin_paths.is_some()).count();
                                 let other = o.failed.len() - admin;
                                 if other == 0 {
-                                    Outcome::Done(format!("{admin} item(s) need an administrator"))
+                                    Outcome::Done(format!(
+                                        "{} {} an administrator",
+                                        crate::format::counted(admin as u64, "item"),
+                                        if admin == 1 { "needs" } else { "need" }
+                                    ))
                                 } else {
-                                    Outcome::Failed(format!("{other} item(s) could not be removed"))
+                                    Outcome::Failed(format!("{} could not be removed", crate::format::counted(other as u64, "item")))
                                 }
                             }
                             Err(e) => Outcome::Failed(e.clone()),
@@ -514,12 +527,12 @@ impl Trash {
                         let (needs_admin, other): (Vec<_>, Vec<_>) = outcome.failed.into_iter().partition(|f| f.admin_paths.is_some());
                         let mut text = match outcome.purged {
                             0 => String::new(),
-                            n => format!("Emptied the Trash: {n} item(s) gone."),
+                            n => format!("Emptied the Trash: {} gone.", format::counted(n as u64, "item")),
                         };
                         if let Some(first) = other.first() {
                             text.push_str(&format!(
-                                " {} item(s) could not be removed: {} ({})",
-                                other.len(),
+                                " {} could not be removed: {} ({})",
+                                format::counted(other.len() as u64, "item"),
                                 first.original.display(),
                                 first.error
                             ));
@@ -563,7 +576,10 @@ fn trashed_message(moved: &[PathBuf], missing: usize, error: Option<String>) -> 
         n => format!("Moved {n} items to the Trash."),
     };
     if missing > 0 {
-        text.push_str(&format!(" {missing} item(s) were already gone and left the Index."));
+        text.push_str(&match missing {
+            1 => " 1 item was already gone and left the Index.".to_owned(),
+            n => format!(" {} were already gone and left the Index.", format::counted(n as u64, "item")),
+        });
     }
     if let Some(error) = error {
         text.push_str(&format!(" Nothing was moved: {error}"));

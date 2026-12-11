@@ -1,16 +1,17 @@
 //! Where the memory of a large Index goes: `mem_report <index.bin> [<folder>]`.
 //!
 //! Loads a saved Index (see examples/gen_index.rs) and builds each cache the engine keeps beside
-//! it, printing the heap bytes each one holds, the peak while it is built, and RSS. With
-//! `<folder>`, that folder is added as a second Location and Synced, to show what a Sync leaves
-//! behind on top of the loaded Index. Heap bytes come from a counting allocator; the columns of
-//! the loaded Index are listed as its large allocations, in the order they were made.
+//! it, printing how long each took, the heap bytes each one holds, the peak while it is built,
+//! and RSS. With `<folder>`, that folder is added as a second Location and Synced, to show what a
+//! Sync leaves behind on top of the loaded Index. Heap bytes come from a counting allocator; the
+//! columns of the loaded Index are listed as its large allocations, in the order they were made.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use ve_core::{BitSet, CategoryMap, Index, Query, QueryContext};
+use std::time::Instant;
+use ve_core::{BitSet, CategoryMap, EntryMeta, Index, Query, QueryContext};
 use ve_engine::view::{FileOrder, View};
 use ve_scan::SharedIndex;
 use ve_scan::duplicates::{self, HashCache, HashProgress};
@@ -123,23 +124,27 @@ fn trim() {
 struct Report {
     entries: usize,
     before: usize,
+    started: Instant,
 }
 
 impl Report {
-    /// Starts a phase: the peak counts from here.
+    /// Starts a phase: the peak and the time count from here.
     fn start(&mut self) {
         self.before = LIVE.load(Ordering::Relaxed);
         PEAK.store(self.before, Ordering::Relaxed);
+        self.started = Instant::now();
     }
 
-    /// Ends a phase: what it added to the heap, its peak above the start, and RSS.
+    /// Ends a phase: how long it took, what it added to the heap, its peak above the start, and RSS.
     fn row(&mut self, what: &str) {
+        let took = self.started.elapsed();
         let (live, peak) = (LIVE.load(Ordering::Relaxed), PEAK.load(Ordering::Relaxed));
         let held = live as isize - self.before as isize;
         let rss_now = rss();
         trim();
         println!(
-            "| {what} | {:+.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} |",
+            "| {what} | {:.0} | {:+.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} |",
+            took.as_secs_f64() * 1000.0,
             held as f64 / (1024.0 * 1024.0),
             held as f64 / self.entries.max(1) as f64,
             mib(peak - self.before),
@@ -156,15 +161,21 @@ fn main() {
     let folder = args.next();
     let categories = CategoryMap::builtin();
 
-    let mut report = Report { entries: 0, before: 0 };
+    let mut report = Report {
+        entries: 0,
+        before: 0,
+        started: Instant::now(),
+    };
     println!(
         "baseline: heap {:.1} MiB, rss {:.1} MiB",
         mib(LIVE.load(Ordering::Relaxed)),
         mib(rss())
     );
     println!();
-    println!("| Phase | Heap held, MiB | Bytes per Entry | Peak above start, MiB | Heap live, MiB | RSS, MiB | RSS after trim, MiB |");
-    println!("|---|---|---|---|---|---|---|");
+    println!(
+        "| Phase | Took, ms | Heap held, MiB | Bytes per Entry | Peak above start, MiB | Heap live, MiB | RSS, MiB | RSS after trim, MiB |"
+    );
+    println!("|---|---|---|---|---|---|---|---|");
 
     report.start();
     TRACK.store(true, Ordering::Relaxed);
@@ -178,6 +189,26 @@ fn main() {
     report.start();
     index.idle();
     report.row("Index::idle (drops load slack)");
+
+    // Saved again unchanged, the Index is the file it was loaded from.
+    let saved = format!("{path}.mem-report-save");
+    report.start();
+    index.save(Path::new(&saved)).expect("save the Index");
+    report.row("Index::save, unchanged");
+    let same = std::fs::read(&path).ok() == std::fs::read(&saved).ok();
+
+    // Inserts with no Sync around them, as Live and journal polls make: no idle() follows.
+    report.start();
+    let root = index.volumes().next().map(|(_, v)| v.root).expect("a Location");
+    for n in 0..1000 {
+        index.insert(root, &format!("mem-report-{n}.new"), EntryMeta::default());
+    }
+    report.row("1,000 quiet inserts (no idle)");
+
+    report.start();
+    index.save(Path::new(&saved)).expect("save the Index");
+    report.row("Index::save after the inserts");
+    let _ = std::fs::remove_file(&saved);
 
     let shared = SharedIndex::new(index);
     let mut order = FileOrder::default();
@@ -202,6 +233,13 @@ fn main() {
     report.start();
     drop(narrow);
     report.row("drop the ext:mp4 View");
+
+    // A Query on names alone: every name is read once.
+    let query = Query::parse("file-4999", &context).expect("parse");
+    report.start();
+    let named = View::compute(&shared.read(), "file-4999", Some(&query), &categories, &mut order);
+    report.row(&format!("View, name Query file-4999 ({} rows)", named.flat.len()));
+    drop(named);
 
     let mut view = empty;
     if let Some(folder) = folder {
@@ -277,6 +315,7 @@ fn main() {
 
     println!();
     println!("Category sums of the empty-Query View: {category_bytes} bytes");
+    println!("Saved unchanged, byte for byte the file loaded: {same}");
     println!();
     println!("Large allocations made by Index::load, in order (columns in field order):");
     let index = shared.read();

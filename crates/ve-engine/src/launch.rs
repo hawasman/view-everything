@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use ve_core::{EntryId, Index};
+use ve_core::{EntryId, Index, NameReader};
 
 /// The most matches `launch.match` returns.
 pub const LIMIT: usize = 50;
@@ -256,7 +256,7 @@ fn row(index: &Index, id: EntryId) -> Match {
     let remote = volume.is_some_and(|v| v.is_remote());
     Match {
         kind: if index.is_dir(id) { Kind::Folder } else { Kind::File },
-        name: index.name(id).to_owned(),
+        name: index.name(id).into_owned(),
         path: index.path(id),
         offline: volume.is_some_and(|v| !v.online) && !remote,
         remote,
@@ -298,19 +298,23 @@ impl Engine {
         // holds them all.
         let mut best = (0..index.capacity() as u32)
             .into_par_iter()
-            .fold(Vec::new, |mut keys: Vec<Key>, n| {
-                let id = EntryId(n);
-                if index.is_live(id) {
-                    let name = index.name(id);
-                    if let Some(q) = quality(name, &needle) {
-                        keys.push((q, true, Reverse(index.modified(id)), name.len(), Found::Entry(n)));
-                        if keys.len() >= 2 * LIMIT {
-                            keep_best(&mut keys);
+            .fold(
+                || (Vec::new(), NameReader::default()),
+                |(mut keys, mut names): (Vec<Key>, NameReader), n| {
+                    let id = EntryId(n);
+                    if index.is_live(id) {
+                        let name = index.name_in(id, &mut names);
+                        if let Some(q) = quality(name, &needle) {
+                            keys.push((q, true, Reverse(index.modified(id)), name.len(), Found::Entry(n)));
+                            if keys.len() >= 2 * LIMIT {
+                                keep_best(&mut keys);
+                            }
                         }
                     }
-                }
-                keys
-            })
+                    (keys, names)
+                },
+            )
+            .map(|(keys, _)| keys)
             .reduce(Vec::new, |mut a, b| {
                 a.extend(b);
                 keep_best(&mut a);

@@ -1,6 +1,6 @@
 # Agents (MCP)
 
-Your own agent (Claude, an IDE assistant, any MCP client) can ask the app about your files and your machine through `ve mcp serve`, an MCP server on stdin and stdout. It reads, and it can propose: no tool changes, moves, deletes or stops anything. A [Proposal](#proposals) is a list of files to move to the Trash, with the agent's reason, that only you apply. Each agent has to be approved once for each Module it reads, and once more to propose in it.
+Your own agent (Claude, an IDE assistant, any MCP client) can ask the app about your files and your machine through `ve mcp serve`, an MCP server on stdin and stdout. It reads, and it can propose: no tool changes, moves, deletes or stops anything. A [Proposal](#proposals) is a list of files to move to the Trash, or a Cleanup Plan of Cleanables the [Cleaner](cleanup-rules.md) found, with the agent's reason, that only you apply. Each agent has to be approved once for each Module it reads, and once more to propose in it.
 
 ## Connecting an agent
 
@@ -44,6 +44,12 @@ All four take the [Query language](query-language.md), and each answer says its 
 | `files.locations` | `limit`, `cursor` | each Location: `name`, `path`, `kind`, `fs_type`, `online`, `last_synced`, `files`, sizes, `capacity` |
 | `files.summary` | `path`, `query`, `limit`, `cursor` | `files` and sizes under the path, and `rows` by Category, largest first |
 
+The Files Module also lists what the [Cleaner](cleanup-rules.md) found, read from the running app:
+
+| Tool | Arguments | Answers |
+| --- | --- | --- |
+| `files.cleanables` | `limit`, `cursor` | the Cleanables: `own` and `admin_only` (how many of each), `own_on_disk_size`, `looking` (true while the Cleaner has no answer yet: call again shortly), and `rows`, your own first, then the Admin only ones, each largest first: `rule`, `group`, `path`, `on_disk_size`, `estimated` and `command` (for a rule that runs a tool's own command, its exact command; the size is then an estimate), `newest_modified_ns`, `pre_ticked` (old enough that the Cleaner ticks it) and `admin_only` |
+
 ### Performance
 
 What the [Performance](performance.md) recorder kept of the last hour. Times are Unix seconds; `at` omitted is Live, the newest reading. A reading the recorder did not take (a gap, or a counter this system does not have) is `null`, never 0. Recording runs while the app's window is open or it keeps running in the tray, so the hour can have gaps.
@@ -74,22 +80,25 @@ What the [Apps](apps.md) page lists, read by the running app.
 
 ### Proposals
 
-An agent approved to propose in Files (its own Permission, see [Approving it](#approving-it)) can submit a **Proposal**: Entries on your local Volumes to move to the Trash, with its reason. Submitting changes nothing. The running app holds Proposals, so both tools need it running.
+An agent approved to propose in Files (its own Permission, see [Approving it](#approving-it)) can submit a **Proposal**: Entries on your local Volumes to move to the Trash, or a **Cleanup Plan** of Cleanables the Cleaner found, with its reason. Submitting changes nothing. The running app holds Proposals, so these tools need it running.
 
 | Tool | Arguments | Answers |
 | --- | --- | --- |
-| `files.propose_trash` | `paths` (1 to 200, as `files.find` answers them), `reason` | the Proposal: `id`, `status` (`pending`), `lapses_at`, `rows`, `on_disk_size`. A folder takes everything in it, so a path inside another one proposed is left out. Every path must be in the Index, on a Volume that is online and mounted writable, and not a whole Volume; a Remote's Entry is refused with `remote`, an Offline Volume's with `offline`, anything else with `bad_path`, each with the `paths` it is about, and nothing is submitted |
-| `files.proposal` | `id` | where one of this agent's Proposals stands: `status` (`pending`, `applied`, `dismissed` or `lapsed`), `reason`, `submitted_at`, `lapses_at`, `answered_at`, and once applied `outcome`: `trashed` (the paths moved), `dropped` (`path` and `why`: `changed`, `vanished` or `offline`), `failed` (`path` and `error`) and `left_out` (rows you did not confirm) |
+| `files.propose_trash` | `paths` (1 to 200, as `files.find` answers them), `reason` | the Proposal: `id`, `change` (`trash`), `status` (`pending`), `lapses_at`, `rows`, `on_disk_size`. A folder takes everything in it, so a path inside another one proposed is left out. Every path must be in the Index, on a Volume that is online and mounted writable, and not a whole Volume; a Remote's Entry is refused with `remote`, an Offline Volume's with `offline`, anything else with `bad_path`, each with the `paths` it is about, and nothing is submitted |
+| `files.propose_cleanup` | `cleanables` (1 to 200, each `rule` and `path` as `files.cleanables` answers them), `reason` | the Proposal, `change` `clean`, as above. Each must be one of your own Cleanables the Cleaner holds now: an Admin only one is refused with `admin_only` (only you remove those, with the Cleaner's admin step), a Remote's Entry with `remote`, anything else with `not_cleanable`, each with the `paths` it is about, and nothing is submitted; `loading` while the Cleaner has no answer yet |
+| `files.proposal` | `id` | where one of this agent's Proposals stands: `change`, `status` (`pending`, `applied`, `dismissed` or `lapsed`), `reason`, `submitted_at`, `lapses_at`, `answered_at`, and once applied `outcome`: `trashed` (the paths moved), `cleaned` (the Cleanables cleaned), `dropped` (`path` and `why`: `changed`, `vanished`, `offline`, `not_cleanable` or `admin_only`), `failed` (`path` and `error`) and `left_out` (rows you did not confirm) |
 
 A Proposal arrives with a desktop notification naming the agent, what it proposes and its reason (Linux and macOS). Answer it from a shell:
 
 ```sh
-ve proposals                # ID  STATUS  AGENT  ITEMS  SIZE  SUBMITTED  REASON
+ve proposals                # ID  STATUS  AGENT  ITEMS  SIZE  SUBMITTED  CHANGE  REASON
 ve proposals --apply 3
 ve proposals --dismiss 3
 ```
 
 `--apply` checks every row against the Index again and leaves out the ones that changed (a file that is now a folder, or another size or modification time; for a folder, anything in it), vanished or whose Volume went offline since it was proposed, and says which. It then lists what will move with its size, asks `Move N items to the Trash? [y/N]`, and on yes runs the Trash Task (it shows on the Work page). Only rows still as proposed move; whatever the Trash could not move is reported. Anything but yes moves nothing and leaves the Proposal pending.
+
+A Cleanup Plan is applied the same way. `--apply` first waits, up to 30 seconds, until the Cleaner has looked at the Index as it is now (otherwise it says to try again shortly), so a Cleanable that grew since the Cleaner last looked is never cleaned on its old size. It also leaves out each Cleanable the Cleaner no longer finds, or finds another size or with newer files, and each that became Admin only, then lists each Cleanable with its rule (and, for a command rule, the command it runs), says that Clean removes them permanently, bypassing the Trash, asks `Clean N Cleanables? [y/N]`, and on yes runs the Clean Task, which checks each on disk once more (see [Cleaner](cleanup-rules.md)). A Cleanable that left the disk meanwhile is reported as vanished; one Clean skipped or whose command failed, with why.
 
 When no row is left as proposed, `--apply` asks nothing: it answers the Proposal as applied with nothing moved, so the agent reads why in `outcome.dropped`. A save of the Proposals that fails is shown among the app's problems; what was answered stays answered while the app runs.
 
@@ -107,16 +116,18 @@ A call that cannot be answered comes back as an error result whose `structuredCo
 | `bad_path` | `path` is not absolute, or not in the Index; for a Proposal, a path not in the Index, a whole Volume or on a read-only mount (`paths` lists them) |
 | `remote` | a Proposal names a Remote's Entries, which are read-only and have no Trash (`paths` lists them) |
 | `offline` | a Proposal names Entries of an Offline Volume (`paths` lists them) |
+| `admin_only` | a Cleanup Plan names Admin only Cleanables, which only your admin step removes (`paths` lists them) |
+| `not_cleanable` | a Cleanup Plan names something that is not one of the Cleaner's Cleanables now, under that rule (`paths` lists them) |
 | `too_many_pending` | the agent already has 20 Proposals waiting for you |
 | `no_proposal` | `files.proposal` of an id this agent did not submit, or one forgotten 7 days after its answer |
 | `bad_arguments` | an argument the tool does not take, `from` after `to`, or a cursor it did not hand out |
 | `unknown_tool` | any other tool name |
 | `no_sample` | nothing was recorded at that second: the recorder did not run then, or it is more than an hour ago |
-| `loading` | the app is still reading its Index (Files, and `apps.programs`, whose sizes come from it) |
-| `not_running` | the Module is read by the running app (Performance, Network, Apps), or the call makes or reads a Proposal, and it is not running |
+| `loading` | the app is still reading its Index (Files, and `apps.programs`, whose sizes come from it), or for a Cleanup Plan, the Cleaner has no answer yet |
+| `not_running` | the Module is read by the running app (Performance, Network, Apps, and `files.cleanables`), or the call makes or reads a Proposal, and it is not running |
 | `no_index` | no app running and no saved Index yet |
 | `failed` | not the agent's doing: the app's answer could not be read, the agent's key could not be saved, or the running app is an older version that does not answer this Module |
 
 ## With the app closed
 
-`ve mcp serve` asks the running app, so answers include the last seconds of changes. With the app closed it reads the saved Index file for the Files tools, for an agent already approved in the saved settings. Reading the file, `files.locations` cannot say which Locations are online (`null`), `is:offline` is a bad Query, and `dupe:`, `is:duplicate` and `is:cleanable` find nothing. An agent that is not approved yet gets `not_approved`: start the app so it can ask you. The Performance, Network and Apps tools need the app running (`not_running`): its recorder keeps the hour in memory, not on disk, and the Apps page's list is the app's.
+`ve mcp serve` asks the running app, so answers include the last seconds of changes. With the app closed it reads the saved Index file for the Files tools other than `files.cleanables`, for an agent already approved in the saved settings. Reading the file, `files.locations` cannot say which Locations are online (`null`), `is:offline` is a bad Query, and `dupe:`, `is:duplicate` and `is:cleanable` find nothing. An agent that is not approved yet gets `not_approved`: start the app so it can ask you. The Performance, Network and Apps tools, and `files.cleanables`, need the app running (`not_running`): its recorder keeps the hour in memory, not on disk, the Apps page's list is the app's, and the Cleaner looks in the app.

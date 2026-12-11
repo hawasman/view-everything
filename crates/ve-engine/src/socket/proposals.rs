@@ -1,8 +1,8 @@
 //! The socket's Proposal methods, the user's side of [`crate::proposals`]: `proposals.list`
 //! (result: every kept [`Proposal`], newest first), `proposals.check` (`{"id"}`; result: a
 //! [`Check`]), `proposals.apply` (`{"id", "paths"}`, the paths the person confirmed; result:
-//! the applied [`Proposal`], once its Trash Task is done) and `proposals.dismiss` (`{"id"}`;
-//! result: the dismissed [`Proposal`]).
+//! the applied [`Proposal`], once its Trash Task, or a Cleanup Plan's Clean Task, is done) and
+//! `proposals.dismiss` (`{"id"}`; result: the dismissed [`Proposal`]).
 //!
 //! [`Proposal`]: crate::proposals::Proposal
 //! [`Check`]: crate::proposals::Check

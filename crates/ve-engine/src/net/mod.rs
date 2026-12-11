@@ -13,6 +13,7 @@
 //! view lists every one. [`Net::traffic`] sums a stretch and [`NetSample::traffic`] holds one
 //! Moment; agents do not read it yet.
 
+#[cfg(target_os = "linux")]
 mod diag;
 mod linux;
 

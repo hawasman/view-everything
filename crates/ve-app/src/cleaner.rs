@@ -314,6 +314,7 @@ impl CleanerPage {
         let command = admin_command(&paths);
         let items: Vec<Planned> = plan.iter().map(|c| (c.rule.clone(), c.path.clone(), None)).collect();
         let this = cx.entity();
+        crate::ui::dialog_opened("Clean with admin rights?");
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let this = this.clone();
             let items = items.clone();
@@ -323,8 +324,8 @@ impl CleanerPage {
                 .description(
                     div()
                         .child(format!(
-                            "This permanently removes {} item(s), freeing about {}, and cannot be undone. Anything that no longer matches is skipped and reported. It runs:",
-                            plan.len(),
+                            "This permanently removes {}, freeing about {}, and cannot be undone. Anything that no longer matches is skipped and reported. It runs:",
+                            format::counted(plan.len() as u64, "item"),
                             format::size(total)
                         ))
                         .child(
@@ -359,8 +360,8 @@ impl CleanerPage {
                         // Wakes the Dashboard and status bar, which read the changed Index.
                         (this.read(cx).repaint)();
                         let text = format!(
-                            "Permanently removed {} item(s) with admin rights; {} not removed (listed under Admin only).",
-                            outcome.removed.len(),
+                            "Permanently removed {} with admin rights; {} not removed (listed under Admin only).",
+                            format::counted(outcome.removed.len() as u64, "item"),
                             outcome.skipped.len()
                         );
                         let ok = outcome.skipped.is_empty();
@@ -398,14 +399,18 @@ impl CleanerPage {
         let commands = plan.iter().filter(|c| c.rule.is_command()).count();
         let this = cx.entity();
         let ages = self.shared.cleaner.ages();
+        crate::ui::dialog_opened("Clean these now?");
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let this = this.clone();
             // Ticked for being old: the age is tested again on disk just before removal.
             let now = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
             let items = cleaner::plan(&plan, ages, now);
-            let mut what = format!("This permanently removes {} item(s)", plan.len() - commands);
+            let mut what = format!(
+                "This permanently removes {}",
+                format::counted((plan.len() - commands) as u64, "item")
+            );
             if commands > 0 {
-                what.push_str(&format!(" and runs {commands} command(s)"));
+                what.push_str(&format!(" and runs {}", format::counted(commands as u64, "command")));
             }
             dialog
                 .confirm()
@@ -440,9 +445,12 @@ impl CleanerPage {
                         // Wakes the Dashboard and status bar, which read the changed Index.
                         (this.read(cx).repaint)();
                         let failed = outcome.commands.iter().filter(|c| !c.succeeded()).count();
-                        let mut text = format!("Permanently removed {} item(s).", outcome.removed.len());
+                        let mut text = format!("Permanently removed {}.", format::counted(outcome.removed.len() as u64, "item"));
                         if !outcome.commands.is_empty() {
-                            text.push_str(&format!(" Ran {} command(s), {failed} failed.", outcome.commands.len()));
+                            text.push_str(&format!(
+                                " Ran {}, {failed} failed.",
+                                format::counted(outcome.commands.len() as u64, "command")
+                            ));
                         }
                         if !outcome.skipped.is_empty() {
                             text.push_str(&format!(" Skipped {}: ", outcome.skipped.len()));
@@ -743,13 +751,8 @@ impl Render for CleanerPage {
         } else if self.shared.cleaner.paused() {
             Some("The search was cancelled.".into_any_element())
         } else {
-            Some(
-                format!(
-                    "{} Cleanables found",
-                    format::count((self.cleanables.len() + self.admin.len()) as u64)
-                )
-                .into_any_element(),
-            )
+            let n = self.cleanables.len() + self.admin.len();
+            Some(format!("{} found", format::counted(n as u64, "Cleanable")).into_any_element())
         };
         let search_row = h_flex()
             .flex_none()

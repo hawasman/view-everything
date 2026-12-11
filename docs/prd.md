@@ -119,7 +119,7 @@ Performance budgets, measured with `VE_BENCH` on release builds:
 | Treemap hover | ≤ 16 ms |
 | Treemap zoom | ≤ 150 ms |
 | Page switch | ≤ 50 ms |
-| Idle tray app | < 1% CPU, < 200 MB RAM |
+| Idle tray app | < 1% CPU, < 200 MB of the app's own memory (anonymous RSS plus swap; the program's own files and libraries are not counted) with a 5M-Entry Index |
 | Cold start to a usable window | < 2 s |
 
 No adoption targets.

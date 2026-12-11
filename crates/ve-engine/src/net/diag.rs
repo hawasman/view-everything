@@ -28,34 +28,27 @@ const BYTES_RECEIVED_AT: usize = 128;
 const NO_INFO_STATES: u32 = (1 << 6) | (1 << 3) | (1 << 12);
 
 /// The byte counts of every TCP socket (v4 and v6) of this network namespace, by inode; `None`
-/// when the kernel cannot be asked (not Linux, no `sock_diag`). A family the kernel refuses
-/// (IPv6 turned off) leaves the other's counts.
+/// when the kernel cannot be asked (no `sock_diag`). A family the kernel refuses (IPv6 turned
+/// off) leaves the other's counts.
 pub(crate) fn tcp_bytes() -> Option<HashMap<u64, TcpBytes>> {
-    #[cfg(target_os = "linux")]
-    {
-        let mut counts = HashMap::new();
-        let mut read = false;
-        // One receive buffer and one scratch map for both families.
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut of_family = HashMap::new();
-        for family in [libc::AF_INET, libc::AF_INET6] {
-            // A socket per family, so what is left of a failed dump never reads as the next;
-            // a failed dump adds nothing, since what it did read may miss sockets.
-            of_family.clear();
-            if netlink::Socket::open()
-                .and_then(|s| s.dump(family as u8, &mut buf, &mut of_family))
-                .is_some()
-            {
-                counts.extend(of_family.drain());
-                read = true;
-            }
+    let mut counts = HashMap::new();
+    let mut read = false;
+    // One receive buffer and one scratch map for both families.
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut of_family = HashMap::new();
+    for family in [libc::AF_INET, libc::AF_INET6] {
+        // A socket per family, so what is left of a failed dump never reads as the next;
+        // a failed dump adds nothing, since what it did read may miss sockets.
+        of_family.clear();
+        if netlink::Socket::open()
+            .and_then(|s| s.dump(family as u8, &mut buf, &mut of_family))
+            .is_some()
+        {
+            counts.extend(of_family.drain());
+            read = true;
         }
-        read.then_some(counts)
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
+    read.then_some(counts)
 }
 
 /// The request for every TCP socket of `family` with its `tcp_info`.
@@ -136,7 +129,6 @@ fn align(len: usize) -> usize {
     (len + 3) & !3
 }
 
-#[cfg(target_os = "linux")]
 mod netlink {
     use super::{Part, TcpBytes, parse, request};
     use std::collections::HashMap;

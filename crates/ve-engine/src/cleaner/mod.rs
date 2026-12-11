@@ -139,6 +139,13 @@ impl Cleaner {
         self.state.lock().found.clone()
     }
 
+    /// The latest Cleanables if they were found in Index `generation`: None while the Cleaner
+    /// has not looked at that generation yet.
+    pub fn found_in(&self, generation: u64) -> Option<Found> {
+        let state = self.state.lock();
+        (state.seen == Some(generation)).then(|| state.found.clone())
+    }
+
     /// The Cleanup Rules in force, with what was wrong with the others.
     pub fn rules(&self) -> Arc<Rules> {
         self.state.lock().rules.clone()
@@ -295,7 +302,8 @@ fn look(shared: &Arc<Shared>, epoch: u64, volumes: &[VolumeInfo], rules: &[Arc<R
         task.finish(if cancelled {
             TaskOutcome::Cancelled
         } else {
-            TaskOutcome::Done(format!("{} Cleanables found", format::count((own.len() + admin.len()) as u64)))
+            let n = own.len() + admin.len();
+            TaskOutcome::Done(format!("{} {} found", format::count(n as u64), cleanables(n)))
         });
     }
     {
@@ -365,7 +373,7 @@ fn drop_from_index(shared: &Shared, outcome: &Outcome) {
         let Some(dir) = index.find_path(folder) else {
             continue;
         };
-        let gone: Vec<EntryId> = index.children(dir).filter(|&c| names.contains(index.name(c))).collect();
+        let gone: Vec<EntryId> = index.children(dir).filter(|&c| names.contains(&*index.name(c))).collect();
         index.remove_children(dir, &gone);
     }
 }
@@ -389,13 +397,15 @@ pub fn start_admin_clean(shared: &Arc<Shared>, plan: Vec<Planned>) -> Option<Cle
     start(shared, plan, true)
 }
 
+/// "Cleanable" for one, "Cleanables" otherwise.
+fn cleanables(n: usize) -> &'static str {
+    if n == 1 { "Cleanable" } else { "Cleanables" }
+}
+
 fn start(shared: &Arc<Shared>, plan: Vec<Planned>, admin: bool) -> Option<Clean> {
     let total = plan.len();
-    let label = if admin {
-        format!("Clean {total} Cleanables as admin")
-    } else {
-        format!("Clean {total} Cleanables")
-    };
+    let what = format!("Clean {} {}", format::count(total as u64), cleanables(total));
+    let label = if admin { format!("{what} as admin") } else { what };
     // A Clean cannot run twice, whichever client started it.
     let task = shared.tasks.begin_alone(TaskKind::Clean, label, false)?;
     task.set_progress(0, Some(total as u64));
@@ -443,11 +453,11 @@ impl Clean {
         // destructive Clean unseen is not what the user asked for.
         let failed = outcome.commands.iter().filter(|c| !c.succeeded()).count() + outcome.skipped.len();
         task.finish(if failed == 0 {
-            TaskOutcome::Done(format!("Removed {} item(s)", format::count(outcome.removed.len() as u64)))
+            TaskOutcome::Done(format!("Removed {}", format::counted(outcome.removed.len() as u64, "item")))
         } else if admin {
-            TaskOutcome::Failed(format!("{failed} item(s) not removed"))
+            TaskOutcome::Failed(format!("{} not removed", format::counted(failed as u64, "item")))
         } else {
-            TaskOutcome::Failed(format!("{failed} item(s) skipped or failed"))
+            TaskOutcome::Failed(format!("{} skipped or failed", format::counted(failed as u64, "item")))
         });
         outcome
     }
@@ -475,9 +485,7 @@ impl Engine {
                 return Err(format!("{} is not a Cleanable of rule {}", key.1.display(), key.0));
             }
         }
-        let now = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
-        let plan = plan(chosen, self.shared.cleaner.ages(), now);
-        let clean = start_clean(&self.shared, plan).ok_or("A Clean is already running")?;
+        let clean = self.start_clean_of(chosen)?;
         let shared = self.shared.clone();
         std::thread::Builder::new()
             .name("ve-clean".into())
@@ -487,6 +495,22 @@ impl Engine {
             })
             .map_err(|e| format!("Could not start the Clean: {e}"))?;
         Ok(())
+    }
+
+    /// Runs a Clean, as a Task, of `cleanables` on this thread and answers what it did. Each is
+    /// checked on disk again first, and one the user does not own is skipped: pass the user's own,
+    /// from [`Engine::cleanables`]. Slow: never on a UI thread.
+    pub fn clean_and_wait<'a>(&self, cleanables: impl IntoIterator<Item = &'a Cleanable>) -> Result<Outcome, String> {
+        let outcome = self.start_clean_of(cleanables)?.run();
+        (self.shared.repaint)();
+        Ok(outcome)
+    }
+
+    /// A Clean of `cleanables`, started as a Task with the age limits in force.
+    fn start_clean_of<'a>(&self, cleanables: impl IntoIterator<Item = &'a Cleanable>) -> Result<Clean, String> {
+        let now = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
+        let plan = plan(cleanables, self.shared.cleaner.ages(), now);
+        start_clean(&self.shared, plan).ok_or_else(|| "A Clean is already running".to_owned())
     }
 }
 

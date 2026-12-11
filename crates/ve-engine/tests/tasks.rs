@@ -195,13 +195,33 @@ fn run_anyway_resumes_a_paused_task_at_once() {
     seconds(&engine, &load, 95, 1, 40);
     wait_for("a busy machine", || engine.shared.tasks.machine_busy());
     let search = paused_search(&engine);
+    assert!(engine.shared.tasks.is_paused(TaskKind::DuplicateSearch));
 
     engine.shared.tasks.run_anyway(search.id);
+    assert!(!engine.shared.tasks.is_paused(TaskKind::DuplicateSearch));
     wait_for("the search to finish", || {
         finished(&engine, TaskKind::DuplicateSearch, StartedBy::App).is_some()
     });
     // Still busy, and it was not Paused again.
     assert!(engine.shared.tasks.machine_busy());
     assert_eq!(engine.shared.duplicates.lock().groups.len(), 1);
+    // It ends with what it did and found, not where the last progress nudge left it.
+    let done = finished(&engine, TaskKind::DuplicateSearch, StartedBy::App).unwrap();
+    assert_eq!((done.done, done.total), (2, Some(2)));
+    assert_eq!(done.outcome, Some(Outcome::Done("1 group found".into())));
+    engine.shutdown();
+}
+
+#[test]
+fn a_finished_rescan_reports_its_progress_and_what_it_found() {
+    let (data, fixture) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (engine, _load) = engine_with_duplicates(data.path(), fixture.path());
+    ve_engine::start_hashing(&engine.shared);
+    wait_for("the search to finish", || {
+        finished(&engine, TaskKind::DuplicateSearch, StartedBy::User).is_some()
+    });
+    let done = finished(&engine, TaskKind::DuplicateSearch, StartedBy::User).unwrap();
+    assert_eq!((done.done, done.total), (2, Some(2)));
+    assert_eq!(done.outcome, Some(Outcome::Done("1 group found".into())));
     engine.shutdown();
 }

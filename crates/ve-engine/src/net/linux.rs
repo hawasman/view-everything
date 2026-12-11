@@ -2,7 +2,7 @@
 //! every TCP and UDP socket (`tcp`, `tcp6`, `udp`, `udp6`) with the process holding it, found
 //! through `/proc/<pid>/fd`, and each TCP socket's byte counts from `sock_diag`.
 
-use super::{InterfaceCounters, Protocol, Socket, SocketHolder, State, diag};
+use super::{InterfaceCounters, Protocol, Socket, SocketHolder, State};
 use crate::perf::Reading;
 use std::collections::HashMap;
 use std::fs;
@@ -51,11 +51,14 @@ const SOCKET_TABLES: [(&str, Protocol, bool); 4] = [
 /// where the user may read it; unsupported when none of the tables can be read. Only the
 /// user's own processes are searched (`/proc/<pid>/fd` of others' cannot be read), and only
 /// for the user's own sockets: another user's socket is held by a process of theirs. Each TCP
-/// socket carries the kernel's byte counts when `root` is the live system's `/`: they are
-/// asked of the running kernel, which a fixture root is not.
+/// socket carries the kernel's byte counts when `root` is the live system's `/` on Linux: they
+/// are asked of the running kernel, which a fixture root is not.
 pub(crate) fn sockets(root: &Path) -> Reading<Vec<Socket>> {
     let user = current_user();
-    let tcp_bytes = if root == Path::new("/") { diag::tcp_bytes() } else { None };
+    #[cfg(target_os = "linux")]
+    let tcp_bytes = if root == Path::new("/") { super::diag::tcp_bytes() } else { None };
+    #[cfg(not(target_os = "linux"))]
+    let tcp_bytes: Option<HashMap<u64, super::TcpBytes>> = None;
     let mut sockets = Vec::new();
     // The inode of each socket whose holder is still to be found, by its index in `sockets`.
     let mut wanted: HashMap<u64, Vec<usize>> = HashMap::new();

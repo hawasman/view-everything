@@ -1,5 +1,6 @@
 //! The Settings page: which Volumes are indexed, how often they are re-read, and the theme.
 
+use crate::remote_form::{RemoteForms, set};
 use crate::settings::{Settings, ThemeChoice, default_duplicate_exclusions};
 use crate::theme::{self, CONTROL_H, FS_SMALL, RADIUS_CONTROL, palette};
 use crate::ui::{ButtonKind, Tone, button, caption, dialog_title, panel, tag};
@@ -18,23 +19,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use ve_core::paths::load_categories;
-use ve_core::{AzureRemote, CategoryMap, FtpRemote, FtpTls, Query, QueryContext, Remote, S3Remote, WebdavRemote};
+use ve_core::{CategoryMap, Query, QueryContext, Remote};
 use ve_engine::permissions::{Kind, Permission};
 use ve_engine::{Engine, Intervals, last_synced_label};
 use ve_scan::VolumeInfo;
 
 /// How long typing in the Duplicate Exclusions pauses before they are saved.
 const EXCLUSIONS_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(400);
-
-/// The protocol tabs of the Add Remote dialog.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RemoteTab {
-    Ssh,
-    S3,
-    Ftp,
-    Webdav,
-    Azure,
-}
 
 /// The refresh choices, in minutes; 0 is Manual (never re-read while running).
 const REFRESH_CHOICES: [u64; 6] = [15, 30, 60, 120, 360, 0];
@@ -89,274 +80,6 @@ impl SelectItem for Days {
 
 type DaysSelect = Entity<SelectState<Vec<Days>>>;
 
-/// The fields of the Add Remote dialog's S3 tab.
-#[derive(Clone)]
-struct S3Form {
-    bucket: Entity<InputState>,
-    prefix: Entity<InputState>,
-    endpoint: Entity<InputState>,
-    region: Entity<InputState>,
-    profile: Entity<InputState>,
-    key: Entity<InputState>,
-    secret: Entity<InputState>,
-}
-
-impl S3Form {
-    fn new(window: &mut Window, cx: &mut Context<SettingsPage>) -> Self {
-        let mut input = |hint: &'static str| cx.new(|cx| InputState::new(window, cx).placeholder(hint));
-        let (bucket, prefix, endpoint) = (
-            input("my-bucket"),
-            input("backups/2024 (optional)"),
-            input("https://host:9000 (optional)"),
-        );
-        let (region, profile, key) = (input("us-east-1"), input("default"), input("AKIA..."));
-        let secret = cx.new(|cx| InputState::new(window, cx).placeholder("stored in the OS keyring").masked(true));
-        Self {
-            bucket,
-            prefix,
-            endpoint,
-            region,
-            profile,
-            key,
-            secret,
-        }
-    }
-
-    fn all(&self) -> [&Entity<InputState>; 7] {
-        [
-            &self.bucket,
-            &self.prefix,
-            &self.endpoint,
-            &self.region,
-            &self.profile,
-            &self.key,
-            &self.secret,
-        ]
-    }
-
-    /// The S3 Remote typed in and the secret key typed for it, if any. Empty Region and Endpoint
-    /// are taken from the profile or the environment, as the AWS tools do. `editing` is the Remote
-    /// the dialog edits: its secret stays when none is typed for the same Access key.
-    fn read(&self, path_style: bool, editing: Option<&Remote>, cx: &App) -> Result<(Remote, Option<String>), String> {
-        let text = |i: &Entity<InputState>| i.read(cx).value().trim().to_owned();
-        let (profile, key, secret) = (text(&self.profile), text(&self.key), self.secret.read(cx).value().to_string());
-        let defaults = ve_scan::s3::with_system_chain(|c| c.defaults(Some(profile.as_str()).filter(|p| !p.is_empty())));
-        let (mut region, mut endpoint) = (text(&self.region), text(&self.endpoint));
-        if region.is_empty() {
-            region = defaults.region.unwrap_or_else(|| "us-east-1".into());
-        }
-        if endpoint.is_empty() {
-            endpoint = defaults.endpoint.unwrap_or_default();
-        }
-        let remote = S3Remote::new(
-            &text(&self.bucket),
-            &text(&self.prefix),
-            &endpoint,
-            &region,
-            path_style,
-            &profile,
-            &key,
-        )?;
-        let kept = matches!(editing, Some(Remote::S3(old)) if old.access_key.is_some() && old.access_key == remote.access_key);
-        match (key.is_empty(), secret.is_empty()) {
-            (false, _) if !profile.is_empty() => return Err("Use a Profile or an Access key, not both".into()),
-            (false, true) if kept => {}
-            (false, true) => return Err("Enter the Secret key that goes with the Access key".into()),
-            (true, false) => return Err("Enter the Access key that goes with the Secret key".into()),
-            _ => {}
-        }
-        Ok((Remote::S3(remote), Some(secret).filter(|s| !s.is_empty())))
-    }
-
-    /// Shows `remote` in the fields; its secret is not shown, only said to be kept.
-    fn fill(&self, remote: &S3Remote, window: &mut Window, cx: &mut App) {
-        set(&self.bucket, &remote.bucket, window, cx);
-        set(&self.prefix, &remote.prefix, window, cx);
-        set(&self.endpoint, remote.endpoint.as_deref().unwrap_or(""), window, cx);
-        set(&self.region, &remote.region, window, cx);
-        set(&self.profile, remote.profile.as_deref().unwrap_or(""), window, cx);
-        set(&self.key, remote.access_key.as_deref().unwrap_or(""), window, cx);
-        set(&self.secret, "", window, cx);
-        secret_hint(&self.secret, remote.access_key.is_some(), window, cx);
-    }
-}
-
-fn set(input: &Entity<InputState>, text: &str, window: &mut Window, cx: &mut App) {
-    input.update(cx, |i, cx| i.set_value(text, window, cx));
-}
-
-/// The placeholder of a secret field: kept already (when editing a Remote that has one), or to be kept.
-fn secret_hint(input: &Entity<InputState>, kept: bool, window: &mut Window, cx: &mut App) {
-    let hint = if kept {
-        "unchanged (in the OS keyring)"
-    } else {
-        "stored in the OS keyring"
-    };
-    input.update(cx, |i, cx| i.set_placeholder(hint, window, cx));
-}
-
-/// The fields of the Add Remote dialog's FTP tab.
-#[derive(Clone)]
-struct FtpForm {
-    host: Entity<InputState>,
-    port: Entity<InputState>,
-    user: Entity<InputState>,
-    password: Entity<InputState>,
-    path: Entity<InputState>,
-}
-
-impl FtpForm {
-    fn new(window: &mut Window, cx: &mut Context<SettingsPage>) -> Self {
-        let mut input = |hint: &'static str| cx.new(|cx| InputState::new(window, cx).placeholder(hint));
-        let (host, port, user, path) = (input("ftp.example.com"), input("21"), input("anonymous"), input("/pub (optional)"));
-        let password = cx.new(|cx| InputState::new(window, cx).placeholder("stored in the OS keyring").masked(true));
-        Self {
-            host,
-            port,
-            user,
-            password,
-            path,
-        }
-    }
-
-    fn all(&self) -> [&Entity<InputState>; 5] {
-        [&self.host, &self.port, &self.user, &self.password, &self.path]
-    }
-
-    /// The FTP Remote typed in and the password typed for it, if any. `editing` is the Remote the
-    /// dialog edits: its password stays when none is typed.
-    fn read(&self, allow_plain: bool, editing: Option<&Remote>, cx: &App) -> Result<(Remote, Option<String>), String> {
-        let text = |i: &Entity<InputState>| i.read(cx).value().trim().to_owned();
-        let port = match text(&self.port).as_str() {
-            "" => 21,
-            p => p.parse().map_err(|_| "Port must be a number, usually 21".to_owned())?,
-        };
-        let tls = if allow_plain { FtpTls::Plain } else { FtpTls::Explicit };
-        let remote = FtpRemote::new(&text(&self.host), port, &text(&self.user), &text(&self.path), tls)?;
-        let password = self.password.read(cx).value().to_string();
-        let kept = matches!(editing, Some(Remote::Ftp(old)) if !old.is_anonymous());
-        if password.is_empty() && !remote.is_anonymous() && !kept {
-            return Err("Enter the password for this user".into());
-        }
-        Ok((Remote::Ftp(remote), Some(password).filter(|p| !p.is_empty())))
-    }
-
-    /// Shows `remote` in the fields; its password is not shown, only said to be kept.
-    fn fill(&self, remote: &FtpRemote, window: &mut Window, cx: &mut App) {
-        set(&self.host, &remote.host, window, cx);
-        set(&self.port, &remote.port.to_string(), window, cx);
-        set(&self.user, &remote.user, window, cx);
-        set(&self.password, "", window, cx);
-        set(&self.path, &remote.path, window, cx);
-        secret_hint(&self.password, !remote.is_anonymous(), window, cx);
-    }
-}
-
-/// The fields of the Add Remote dialog's WebDAV tab.
-#[derive(Clone)]
-struct WebdavForm {
-    url: Entity<InputState>,
-    user: Entity<InputState>,
-    password: Entity<InputState>,
-}
-
-impl WebdavForm {
-    fn new(window: &mut Window, cx: &mut Context<SettingsPage>) -> Self {
-        let mut input = |hint: &'static str| cx.new(|cx| InputState::new(window, cx).placeholder(hint));
-        let (url, user) = (input("https://host/remote.php/dav/files/me"), input("empty for none"));
-        let password = cx.new(|cx| InputState::new(window, cx).placeholder("stored in the OS keyring").masked(true));
-        Self { url, user, password }
-    }
-
-    fn all(&self) -> [&Entity<InputState>; 3] {
-        [&self.url, &self.user, &self.password]
-    }
-
-    /// The WebDAV Remote typed in and the password typed for it, if any. `editing` is the Remote
-    /// the dialog edits: its password stays when none is typed and the server and user are unchanged.
-    fn read(&self, editing: Option<&Remote>, cx: &App) -> Result<(Remote, Option<String>), String> {
-        let text = |i: &Entity<InputState>| i.read(cx).value().trim().to_owned();
-        let remote = WebdavRemote::new(&text(&self.url), &text(&self.user))?;
-        let password = self.password.read(cx).value().to_string();
-        // The stored password is only for the server and user it was typed for.
-        let kept = matches!(editing, Some(Remote::Webdav(old)) if !old.user.is_empty() && *old == remote);
-        if password.is_empty() && !remote.user.is_empty() && !kept {
-            return Err("Enter the password for this user".into());
-        }
-        let password = Some(password).filter(|p| !p.is_empty() && !remote.user.is_empty());
-        Ok((Remote::Webdav(remote), password))
-    }
-
-    /// Shows `remote` in the fields; its password is not shown, only said to be kept.
-    fn fill(&self, remote: &WebdavRemote, window: &mut Window, cx: &mut App) {
-        set(&self.url, &remote.url, window, cx);
-        set(&self.user, &remote.user, window, cx);
-        set(&self.password, "", window, cx);
-        secret_hint(&self.password, !remote.user.is_empty(), window, cx);
-    }
-}
-
-/// The fields of the Add Remote dialog's Azure Blob tab.
-#[derive(Clone)]
-struct AzureForm {
-    account: Entity<InputState>,
-    container: Entity<InputState>,
-    prefix: Entity<InputState>,
-    endpoint: Entity<InputState>,
-    secret: Entity<InputState>,
-}
-
-impl AzureForm {
-    fn new(window: &mut Window, cx: &mut Context<SettingsPage>) -> Self {
-        let mut input = |hint: &'static str| cx.new(|cx| InputState::new(window, cx).placeholder(hint));
-        let (account, container, prefix) = (input("mystorageaccount"), input("backups"), input("2024 (optional)"));
-        let endpoint = input("Azurite etc. (optional)");
-        let secret = cx.new(|cx| InputState::new(window, cx).placeholder("stored in the OS keyring").masked(true));
-        Self {
-            account,
-            container,
-            prefix,
-            endpoint,
-            secret,
-        }
-    }
-
-    fn all(&self) -> [&Entity<InputState>; 5] {
-        [&self.account, &self.container, &self.prefix, &self.endpoint, &self.secret]
-    }
-
-    /// The Azure Blob Remote typed in and the account key or SAS token typed for it, if any.
-    /// `editing` is the Remote the dialog edits: its secret stays when none is typed, unless it
-    /// was the other kind of secret or is for another endpoint.
-    fn read(&self, sas: bool, editing: Option<&Remote>, cx: &App) -> Result<(Remote, Option<String>), String> {
-        let text = |i: &Entity<InputState>| i.read(cx).value().trim().to_owned();
-        let remote = AzureRemote::new(
-            &text(&self.account),
-            &text(&self.container),
-            &text(&self.prefix),
-            &text(&self.endpoint),
-            sas,
-        )?;
-        let secret = self.secret.read(cx).value().trim().to_owned();
-        // The stored secret is only for the endpoint and kind it was typed for.
-        let kept = matches!(editing, Some(Remote::Azure(old)) if old.identity() == remote.identity() && old.sas == sas);
-        if secret.is_empty() && !kept {
-            return Err(if sas { "Enter the SAS token" } else { "Enter the account key" }.into());
-        }
-        Ok((Remote::Azure(remote), Some(secret).filter(|s| !s.is_empty())))
-    }
-
-    /// Shows `remote` in the fields; its secret is not shown, only said to be kept.
-    fn fill(&self, remote: &AzureRemote, window: &mut Window, cx: &mut App) {
-        set(&self.account, &remote.account, window, cx);
-        set(&self.container, &remote.container, window, cx);
-        set(&self.prefix, &remote.prefix, window, cx);
-        set(&self.endpoint, remote.endpoint.as_deref().unwrap_or(""), window, cx);
-        set(&self.secret, "", window, cx);
-        secret_hint(&self.secret, true, window, cx);
-    }
-}
-
 /// What the Engine must be told after the user changes a setting.
 pub struct Changed {
     pub mounted: Vec<VolumeInfo>,
@@ -403,22 +126,12 @@ pub struct SettingsPage {
     login_busy: bool,
     /// Set when the settings file could not be written.
     problem: Option<String>,
-    /// Fields of the Remote dialog.
-    remote_host: Entity<InputState>,
+    /// Fields of the Remote dialog: its name and refresh interval, and each kind's own.
     remote_name: Entity<InputState>,
-    remote_path: Entity<InputState>,
     remote_every: RefreshSelect,
-    s3: S3Form,
-    ftp: FtpForm,
-    webdav: WebdavForm,
-    azure: AzureForm,
-    /// The tab the Remote dialog shows.
-    remote_tab: RemoteTab,
-    s3_path_style: bool,
-    /// Azure Blob's secret is a SAS token rather than an account key.
-    azure_sas: bool,
-    /// FTP without TLS was switched on in the dialog.
-    ftp_plain: bool,
+    remote_forms: RemoteForms,
+    /// The tab the Remote dialog shows, an index into `remote_forms`.
+    remote_tab: usize,
     /// The Remote the dialog edits; `None` adds one.
     editing: Option<Remote>,
     /// What the dialog's Test found for the details typed in.
@@ -460,22 +173,13 @@ impl SettingsPage {
             .collect();
         let temp_days = Self::days_select(settings.cleaner_temp_days, false, window, cx);
         let build_days = Self::days_select(settings.cleaner_build_days, true, window, cx);
-        let remote_host = cx.new(|cx| InputState::new(window, cx).placeholder("user@host or ssh config alias"));
-        let remote_path = cx.new(|cx| InputState::new(window, cx).placeholder("/srv/backup"));
         let remote_name = cx.new(|cx| InputState::new(window, cx).placeholder("Shown instead of the address"));
         let (items, manual) = refresh_items(0);
         let remote_every = cx.new(|cx| SelectState::new(items, Some(manual), window, cx));
         let remote_refresh = Self::remote_selects(&settings, window, cx);
-        let (s3, ftp) = (S3Form::new(window, cx), FtpForm::new(window, cx));
-        let (webdav, azure) = (WebdavForm::new(window, cx), AzureForm::new(window, cx));
+        let remote_forms = RemoteForms::new(window, cx);
         // A Test result is for the details it tested.
-        for input in [&remote_host, &remote_path]
-            .into_iter()
-            .chain(s3.all())
-            .chain(ftp.all())
-            .chain(webdav.all())
-            .chain(azure.all())
-        {
+        for input in remote_forms.inputs() {
             cx.subscribe(input, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.forget_check(cx);
@@ -483,6 +187,11 @@ impl SettingsPage {
             })
             .detach();
         }
+        // Screenshots: VE_DIALOG_TAB=s3, ftp, webdav or azure opens the Add Remote dialog on that tab.
+        let remote_tab = match (cfg!(feature = "bench"), std::env::var("VE_DIALOG_TAB")) {
+            (true, Ok(tab)) => remote_forms.tab_titled(&tab).unwrap_or(0),
+            _ => 0,
+        };
         let exclusions = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("A Query, e.g. \"*/node_modules/*\"|\"*/.git/*\"")
@@ -530,26 +239,10 @@ impl SettingsPage {
             engine: cx.global::<crate::host::Host>().engine.clone(),
             login_busy: false,
             problem: None,
-            remote_host,
-            remote_path,
             remote_name,
             remote_every,
-            s3,
-            ftp,
-            webdav,
-            azure,
-            // Screenshots: VE_DIALOG_TAB=s3, ftp, webdav or azure opens the Add Remote dialog on that tab, VE_DIALOG_PLAIN
-            // with FTP's plain toggle on.
-            remote_tab: match (cfg!(feature = "bench"), std::env::var("VE_DIALOG_TAB").as_deref()) {
-                (true, Ok("s3")) => RemoteTab::S3,
-                (true, Ok("ftp")) => RemoteTab::Ftp,
-                (true, Ok("webdav")) => RemoteTab::Webdav,
-                (true, Ok("azure")) => RemoteTab::Azure,
-                _ => RemoteTab::Ssh,
-            },
-            s3_path_style: false,
-            azure_sas: false,
-            ftp_plain: cfg!(feature = "bench") && std::env::var_os("VE_DIALOG_PLAIN").is_some(),
+            remote_forms,
+            remote_tab,
             editing: None,
             check: Check::Idle,
             check_run: 0,
@@ -571,19 +264,7 @@ impl SettingsPage {
 
     /// The Remote the dialog describes, with the secret typed for it (none typed: `None`).
     fn typed_remote(&self, cx: &App) -> Result<(Remote, Option<String>), String> {
-        match self.remote_tab {
-            RemoteTab::S3 => self.s3.read(self.s3_path_style, self.editing.as_ref(), cx),
-            RemoteTab::Ftp => self.ftp.read(self.ftp_plain, self.editing.as_ref(), cx),
-            RemoteTab::Webdav => self.webdav.read(self.editing.as_ref(), cx),
-            RemoteTab::Azure => self.azure.read(self.azure_sas, self.editing.as_ref(), cx),
-            RemoteTab::Ssh => Ok((
-                Remote::new(
-                    self.remote_host.read(cx).value().as_ref(),
-                    self.remote_path.read(cx).value().as_ref(),
-                )?,
-                None,
-            )),
-        }
+        self.remote_forms.read(self.remote_tab, self.editing.as_ref(), cx)
     }
 
     /// Adds the Remote, or puts it in place of the one being edited, with its refresh interval,
@@ -665,7 +346,7 @@ impl SettingsPage {
         .detach();
     }
 
-    fn forget_check(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn forget_check(&mut self, cx: &mut Context<Self>) {
         self.check_run += 1;
         if self.check != Check::Idle {
             self.check = Check::Idle;
@@ -1437,24 +1118,13 @@ impl SettingsPage {
             self.fill_dialog(editing.as_ref(), window, cx);
         }
         self.editing = editing;
+        crate::ui::dialog_opened(if self.editing.is_some() { "Edit Remote" } else { "Add Remote" });
         self.forget_check(cx);
-        let (host, path, every) = (self.remote_host.clone(), self.remote_path.clone(), self.remote_every.clone());
-        let name = self.remote_name.clone();
-        let (form, ftp_form) = (self.s3.clone(), self.ftp.clone());
-        let (dav_form, azure_form) = (self.webdav.clone(), self.azure.clone());
+        let (every, name) = (self.remote_every.clone(), self.remote_name.clone());
         let page = cx.entity();
         window.open_dialog(cx, move |dialog, _, cx| {
             let page = page.clone();
-            let (shown_tab, path_style, plain, sas, editing, check) = page.read_with(cx, |p, _| {
-                (
-                    p.remote_tab,
-                    p.s3_path_style,
-                    p.ftp_plain,
-                    p.azure_sas,
-                    p.editing.is_some(),
-                    p.check.clone(),
-                )
-            });
+            let (shown_tab, editing, check) = page.read_with(cx, |p, _| (p.remote_tab, p.editing.is_some(), p.check.clone()));
             let p = palette(cx);
             let (ground, muted) = (p.ground, p.muted);
             let field = |label: &'static str, input: &Entity<InputState>| {
@@ -1480,132 +1150,9 @@ impl SettingsPage {
                 .gap(px(8.))
                 .child(div().font_weight(FontWeight::MEDIUM).child("Sync"))
                 .child(refresh);
-            let body =
-                if shown_tab == RemoteTab::S3 {
-                    v_flex()
-                        .gap(px(11.))
-                        .child(
-                            h_flex()
-                                .gap(px(12.))
-                                .child(field("Bucket", &form.bucket))
-                                .child(field("Prefix", &form.prefix)),
-                        )
-                        .child(
-                            h_flex()
-                                .gap(px(12.))
-                                .child(field("Endpoint", &form.endpoint))
-                                .child(field("Region", &form.region)),
-                        )
-                        .child(field("Profile", &form.profile))
-                        .child(
-                            h_flex()
-                                .gap(px(12.))
-                                .child(field("Access key", &form.key))
-                                .child(field("Secret", &form.secret)),
-                        )
-                        .child(
-                            h_flex()
-                                .gap(px(10.))
-                                .items_center()
-                                .child(Switch::new("s3-path-style").checked(path_style).on_click({
-                                    let page = page.clone();
-                                    move |checked: &bool, _, cx| {
-                                        page.update(cx, |page, cx| {
-                                            page.s3_path_style = *checked;
-                                            page.forget_check(cx);
-                                        })
-                                    }
-                                }))
-                                .child(div().text_color(muted).child("Path-style URLs (MinIO and most custom endpoints)")),
-                        )
-                        .child(refresh)
-                } else if shown_tab == RemoteTab::Ftp {
-                    v_flex()
-                        .gap(px(11.))
-                        .child(
-                            h_flex()
-                                .gap(px(12.))
-                                .child(field("Host", &ftp_form.host))
-                                .child(div().w(px(96.)).child(field("Port", &ftp_form.port))),
-                        )
-                        .child(
-                            h_flex()
-                                .gap(px(12.))
-                                .child(field("User", &ftp_form.user))
-                                .child(field("Password", &ftp_form.password)),
-                        )
-                        .child(field("Path", &ftp_form.path))
-                        .child(
-                            h_flex()
-                                .gap(px(10.))
-                                .items_center()
-                                .child(Switch::new("ftp-allow-plain").checked(plain).on_click({
-                                    let page = page.clone();
-                                    move |checked: &bool, _, cx| {
-                                        page.update(cx, |page, cx| {
-                                            page.ftp_plain = *checked;
-                                            page.forget_check(cx);
-                                        })
-                                    }
-                                }))
-                                .child(div().text_color(muted).child("Allow plain FTP (no encryption)")),
-                        )
-                        .when(plain, |d| {
-                            d.child(div().text_xs().text_color(p.warning).child(
-                                "The password and every file name cross the network in clear text. Use only on a network you trust.",
-                            ))
-                        })
-                        .child(refresh)
-                } else if shown_tab == RemoteTab::Webdav {
-                    v_flex()
-                        .gap(px(11.))
-                        .child(field("URL", &dav_form.url))
-                        .child(
-                            h_flex()
-                                .gap(px(12.))
-                                .child(field("User", &dav_form.user))
-                                .child(field("Password", &dav_form.password)),
-                        )
-                        .child(refresh)
-                } else if shown_tab == RemoteTab::Azure {
-                    v_flex()
-                        .gap(px(11.))
-                        .child(
-                            h_flex()
-                                .gap(px(12.))
-                                .child(field("Account", &azure_form.account))
-                                .child(field("Container", &azure_form.container)),
-                        )
-                        .child(
-                            h_flex()
-                                .gap(px(12.))
-                                .child(field("Prefix", &azure_form.prefix))
-                                .child(field("Endpoint", &azure_form.endpoint)),
-                        )
-                        .child(field(if sas { "SAS token" } else { "Account key" }, &azure_form.secret))
-                        .child(
-                            h_flex()
-                                .gap(px(10.))
-                                .items_center()
-                                .child(Switch::new("azure-sas").checked(sas).on_click({
-                                    let page = page.clone();
-                                    move |checked: &bool, _, cx| {
-                                        page.update(cx, |page, cx| {
-                                            page.azure_sas = *checked;
-                                            page.forget_check(cx);
-                                        })
-                                    }
-                                }))
-                                .child(div().text_color(muted).child("The secret is a SAS token, not an account key")),
-                        )
-                        .child(refresh)
-                } else {
-                    v_flex()
-                        .gap(px(11.))
-                        .child(field("Host", &host))
-                        .child(field("Path", &path))
-                        .child(refresh)
-                };
+            let forms = &page.read(cx).remote_forms;
+            let body = forms.body(shown_tab, &field, &page, cx).child(refresh);
+            let (note, titles) = (forms.note(shown_tab), forms.titles());
             let outcome = match &check {
                 Check::Idle => None,
                 Check::Running => Some((muted, "Testing the connection…".to_owned())),
@@ -1633,23 +1180,17 @@ impl SettingsPage {
                 let page = page.clone();
                 move |_: &ClickEvent, window: &mut Window, cx: &mut App| page.update(cx, |page, cx| page.test_remote(window, cx))
             };
-            let tab_ids = [RemoteTab::Ssh, RemoteTab::S3, RemoteTab::Ftp, RemoteTab::Webdav, RemoteTab::Azure];
-            let tabs = crate::ui::tabs(
-                "remote-tab",
-                &["SSH", "S3", "FTP", "WebDAV", "Azure"],
-                tab_ids.iter().position(|&t| t == shown_tab).unwrap_or(0),
-                cx,
-                {
-                    let page = page.clone();
-                    move |i, window, cx| {
-                        page.update(cx, |page, cx| {
-                            page.remote_tab = tab_ids[i];
-                            page.forget_check(cx);
-                        });
-                        window.refresh();
-                    }
-                },
-            );
+            let select = {
+                let page = page.clone();
+                move |i: usize, window: &mut Window, cx: &mut App| {
+                    page.update(cx, |page, cx| {
+                        page.remote_tab = i;
+                        page.forget_check(cx);
+                    });
+                    window.refresh();
+                }
+            };
+            let tabs = crate::ui::tabs("remote-tab", titles, shown_tab, cx, select);
             dialog
                 .w(px(480.))
                 .centered()
@@ -1674,13 +1215,7 @@ impl SettingsPage {
                     h_flex()
                         .gap(px(8.))
                         .items_center()
-                        .child(div().flex_1().text_xs().text_color(muted).child(match shown_tab {
-                            RemoteTab::S3 => "Keys left empty: AWS_* or ~/.aws",
-                            RemoteTab::Ftp => "Passive mode, FTPS (AUTH TLS) by default",
-                            RemoteTab::Webdav => "Basic auth: prefer https",
-                            RemoteTab::Azure => "Account key or SAS token",
-                            RemoteTab::Ssh => "Keys and ssh-agent only",
-                        }))
+                        .child(div().flex_1().text_xs().text_color(muted).child(note))
                         .child(button("remote-cancel", "Cancel").build(cx, |_, window, cx| window.close_dialog(cx)))
                         .child(
                             button("remote-test", "Test")
@@ -1699,60 +1234,23 @@ impl SettingsPage {
     /// Puts `remote`'s details in the dialog's fields, tab, switches and refresh interval; `None`
     /// empties them for a new Remote.
     fn fill_dialog(&mut self, remote: Option<&Remote>, window: &mut Window, cx: &mut Context<Self>) {
-        for input in [&self.remote_host, &self.remote_path]
-            .into_iter()
-            .chain(self.s3.all())
-            .chain(self.ftp.all())
-            .chain(self.webdav.all())
-            .chain(self.azure.all())
-        {
-            set(input, "", window, cx);
-        }
+        self.remote_forms.clear(window, cx);
         set(
             &self.remote_name,
             remote.map_or("", |r| self.settings.remote_name(r).unwrap_or("")),
             window,
             cx,
         );
-        secret_hint(&self.s3.secret, false, window, cx);
-        secret_hint(&self.ftp.password, false, window, cx);
-        secret_hint(&self.webdav.password, false, window, cx);
-        secret_hint(&self.azure.secret, false, window, cx);
         let minutes = remote.map_or(0, |r| self.settings.remote_refresh_minutes(r));
         self.remote_every.update(cx, |select, cx| {
             let (items, at) = refresh_items(minutes);
             select.set_items(items, window, cx);
             select.set_selected_index(Some(at), window, cx);
         });
-        self.s3_path_style = false;
-        self.ftp_plain = false;
-        self.azure_sas = false;
-        match remote {
-            None => {}
-            Some(Remote::Ssh(r)) => {
-                self.remote_tab = RemoteTab::Ssh;
-                set(&self.remote_host, &r.host, window, cx);
-                set(&self.remote_path, &r.path, window, cx);
-            }
-            Some(Remote::S3(r)) => {
-                self.remote_tab = RemoteTab::S3;
-                self.s3_path_style = r.path_style;
-                self.s3.fill(r, window, cx);
-            }
-            Some(Remote::Ftp(r)) => {
-                self.remote_tab = RemoteTab::Ftp;
-                self.ftp_plain = r.tls == FtpTls::Plain;
-                self.ftp.fill(r, window, cx);
-            }
-            Some(Remote::Webdav(r)) => {
-                self.remote_tab = RemoteTab::Webdav;
-                self.webdav.fill(r, window, cx);
-            }
-            Some(Remote::Azure(r)) => {
-                self.remote_tab = RemoteTab::Azure;
-                self.azure_sas = r.sas;
-                self.azure.fill(r, window, cx);
-            }
+        if let Some(remote) = remote
+            && let Some(tab) = self.remote_forms.fill(remote, window, cx)
+        {
+            self.remote_tab = tab;
         }
     }
 }

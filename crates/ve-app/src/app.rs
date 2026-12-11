@@ -44,8 +44,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use ve_core::CategoryMap;
-use ve_engine::tasks::Outcome;
+use ve_engine::tasks::{Outcome, PAUSED, TaskKind};
 use ve_engine::timeline::Moment;
+use ve_engine::ui::{Command, Page, Status, Target};
 use ve_engine::view::Focus;
 use ve_engine::{Engine, Phase, last_synced_label};
 use ve_scan::VolumeInfo;
@@ -98,22 +99,6 @@ pub fn volume_name(v: &VolumeInfo) -> String {
     } else {
         v.label.clone()
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
-    Overview,
-    Browse,
-    Cleaner,
-    Duplicates,
-    /// The system at the Moment: CPU, memory, disks.
-    Performance,
-    /// Each network interface's throughput at the Moment.
-    Network,
-    Apps,
-    /// Tasks and Locations, from the rail's Work block.
-    Work,
-    Settings,
 }
 
 /// A process Show on Performance opened: its row is scrolled back into view as the table
@@ -1100,6 +1085,7 @@ impl Shell {
     /// delete the saved ones.
     fn open_saved_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (shell, page, name_input, query) = (cx.entity(), self.settings_page.clone(), self.saved_name.clone(), self.query.clone());
+        crate::ui::dialog_opened("Saved Queries");
         window.open_dialog(cx, move |dialog, _, cx| {
             let p = palette(cx);
             let (muted, border, text) = (p.muted, p.border, p.text);
@@ -1347,12 +1333,22 @@ impl Shell {
                         })
                         .collect()
                 };
-                bar = bar.child(item().min_w_0().child(dot(accent)).child(div().min_w_0().truncate().child(format!(
-                    "{what} {} — {} Entries read, {}s",
-                    names.join(", "),
-                    format::count(progress.entries()),
-                    started.elapsed().as_secs()
-                ))));
+                // A Paused Sync reads nothing: it says why instead of counting.
+                let kind = if *catching_up { TaskKind::CatchUp } else { TaskKind::Sync };
+                let paused = shared.tasks.is_paused(kind);
+                let line = if paused {
+                    format!("{what} {} — {PAUSED}", names.join(", "))
+                } else {
+                    format!(
+                        "{what} {} — {} Entries read, {}s",
+                        names.join(", "),
+                        format::count(progress.entries()),
+                        started.elapsed().as_secs()
+                    )
+                };
+                let colour = if paused { warn } else { accent };
+                let sync = item().min_w_0().child(dot(colour)).child(div().min_w_0().truncate().child(line));
+                bar = bar.child(sync);
             }
             Phase::Idle => {}
         }
@@ -1368,13 +1364,16 @@ impl Shell {
             } else {
                 "Comparing file starts and ends"
             };
-            bar = bar
-                .child(sep())
-                .child(item().min_w_0().child(dot(accent)).child(div().min_w_0().truncate().child(format!(
-                    "{what} for Duplicates — {} of {}",
-                    format::count(done),
-                    format::count(total)
-                ))));
+            // A Paused search reads nothing: it says why instead of counting.
+            let paused = shared.tasks.is_paused(TaskKind::DuplicateSearch);
+            let line = if paused {
+                format!("Duplicate search — {PAUSED}")
+            } else {
+                format!("{what} for Duplicates — {} of {}", format::count(done), format::count(total))
+            };
+            let colour = if paused { warn } else { accent };
+            let search = item().min_w_0().child(dot(colour)).child(div().min_w_0().truncate().child(line));
+            bar = bar.child(sep()).child(search);
         }
         // One look at the Index per frame: three separate read locks queue behind any writer.
         let (oldest, offline, live) = {
@@ -1382,7 +1381,7 @@ impl Shell {
             (
                 index.oldest_synced(),
                 index.volumes().filter(|(_, v)| !v.online).count(),
-                index.live_count(),
+                index.entry_count(),
             )
         };
         let synced = last_synced_label(oldest, chrono::Utc::now().timestamp());
@@ -1745,7 +1744,10 @@ impl Shell {
         nested: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        nav_item(id, label, icon, self.page == page, nested, cx).on_click(cx.listener(move |this, _, _, cx| this.go(page, cx)))
+        let open = cx.listener(move |this, _, window, cx| {
+            let _ = this.run(Command::Open(page), window, cx);
+        });
+        nav_item(id, label, icon, self.page == page, nested, cx).on_click(open)
     }
 
     /// Shows `page`. What was selected belongs to the page being left; the new page selects anew.
@@ -1774,15 +1776,17 @@ impl Shell {
     }
 
     /// The Work block: running Tasks (the first one's progress) and the Locations' health, as
-    /// one button that opens the Work page.
+    /// one button that opens the Work page. A Paused Task is counted and shown as Paused.
     fn work_block(&self, rows: &[locations::Row], now: i64, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let running = self.engine.shared.tasks.running();
         let first = running.first().cloned();
-        let tasks_title = if running.is_empty() {
-            "Tasks".to_owned()
-        } else {
-            format!("Tasks · {} running", running.len())
+        let paused = running.iter().filter(|t| t.paused).count();
+        let tasks_title = match (running.len() - paused, paused) {
+            (0, 0) => "Tasks".to_owned(),
+            (working, 0) => format!("Tasks · {working} running"),
+            (0, waiting) => format!("Tasks · {waiting} Paused"),
+            (working, waiting) => format!("Tasks · {working} running, {waiting} Paused"),
         };
         let (health, tip) = locations::summary(rows, now);
         let colour = match health {
@@ -1798,6 +1802,7 @@ impl Shell {
                     d.child(task_progress("rail-task-progress", t.done, t.total, unit, cx))
                 })
                 .child(div().truncate().child(caption(t.label.clone(), cx)))
+                .when(t.paused, |d| d.child(caption(PAUSED, cx).text_color(p.warning)))
             }))
             .child(
                 v_flex()
@@ -1812,7 +1817,9 @@ impl Shell {
                     .child(caption(locations::rail_status(rows), cx)),
             )
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(cx.listener(|this, _, _, cx| this.go(Page::Work, cx)))
+            .on_click(cx.listener(|this, _, window, cx| {
+                let _ = this.run(Command::Open(Page::Work), window, cx);
+            }))
     }
 
     /// The Module rail: brand, Overview, Files (Browse, Cleaner, Duplicates), then Work, the
@@ -1906,7 +1913,7 @@ impl Shell {
                     return;
                 }
                 let kept = crate::scope::keep_scope(&text);
-                this.set_query_text(if kept == text { "" } else { &kept }, window, cx);
+                let _ = this.run(Command::Query(if kept == text { String::new() } else { kept }), window, cx);
                 cx.stop_propagation();
             }))
             .child(tag("Files · Index", Tone::Neutral, cx).flex_none())
@@ -1937,7 +1944,9 @@ impl Shell {
                         .cursor_pointer()
                         .tooltip(|window, cx| Tooltip::new("Clear the Query").build(window, cx))
                         .child(Icon::new(IconName::Close).small().text_color(p.muted))
-                        .on_click(cx.listener(|this, _, window, cx| this.set_query_text("", window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let _ = this.run(Command::Query(String::new()), window, cx);
+                        })),
                 )
             })
             .child(div().text_size(px(FS_SMALL)).text_color(p.muted).child("/"))
@@ -2015,12 +2024,12 @@ impl Shell {
             .child(div().flex_1())
             .when(working, |d| d.child(caption("Comparing…", cx)))
             .when(self.moment != Moment::Live, |d| {
-                d.child(
-                    button("back-to-live", "Back to Live")
-                        .small()
-                        .kind(ButtonKind::Ghost)
-                        .build(cx, cx.listener(|this, _, _, cx| this.set_moment(Moment::Live, cx))),
-                )
+                d.child(button("back-to-live", "Back to Live").small().kind(ButtonKind::Ghost).build(
+                    cx,
+                    cx.listener(|this, _, window, cx| {
+                        let _ = this.run(Command::Moment(Moment::Live), window, cx);
+                    }),
+                ))
             });
         // Pressing or dragging on a Module's lane moves the Moment to that second.
         let scrub = || -> crate::performance::Scrub {
@@ -2076,7 +2085,9 @@ impl Shell {
                 .justify_center()
                 .cursor_pointer()
                 .tooltip(move |window, cx| Tooltip::new(date.to_string()).build(window, cx))
-                .on_click(cx.listener(move |this, _, _, cx| this.set_moment(moment_of(date), cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let _ = this.run(Command::Moment(moment_of(date)), window, cx);
+                }))
                 .child(
                     div()
                         .w(px(2.))
@@ -2121,8 +2132,9 @@ impl Shell {
             )
         };
         let summary = format!(
-            "{} Entries · Filtered Size {} · sorted by {}",
+            "{} {} · Filtered Size {} · sorted by {}",
             format::count(entries),
+            if entries == 1 { "Entry" } else { "Entries" },
             format::size(total),
             if self.show_tree { tree_sort } else { "On-disk Size" }
         );
@@ -2361,17 +2373,19 @@ impl Shell {
             .child(h_flex().flex_1().min_h_0().gap(px(GAP)).pt(px(GAP)).child(left).child(right))
     }
 
-    /// The Duplicates page: title with the search's facts, Rescan, and the groups; a group opens
-    /// in the Inspector.
+    /// The Duplicates page: title with the search's facts, Rescan (Run anyway while the search
+    /// is Paused), and the groups; a group opens in the Inspector.
     fn duplicates_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = match self.inspected {
             Some(Inspected::Duplicates(first)) => Some(first),
             _ => None,
         };
-        let (facts, hashing) = self.duplicates.update(cx, |d, _| {
+        let ((facts, hashing), paused) = self.duplicates.update(cx, |d, _| {
             d.selected = selected;
-            d.facts()
+            (d.facts(), d.paused())
         });
+        // Rescan of a Paused search runs it anyway, as Work's Run anyway does.
+        let working = hashing && !paused;
         let duplicates = self.duplicates.clone();
         v_flex()
             .size_full()
@@ -2383,9 +2397,9 @@ impl Shell {
                     .gap(px(GAP))
                     .child(title_row("Duplicates", Some(facts), cx).min_w_0())
                     .child(
-                        button("dupes-rescan", "Rescan")
-                            .busy(hashing)
-                            .disabled(hashing.then_some("Hashing is running"))
+                        button("dupes-rescan", if paused { "Run anyway" } else { "Rescan" })
+                            .busy(working)
+                            .disabled(working.then_some("Hashing is running"))
                             .build(cx, move |_, _, cx| {
                                 duplicates.read(cx).rescan();
                                 cx.refresh_windows();
@@ -2581,7 +2595,7 @@ impl Shell {
     fn duplicates_panel(&mut self, first: ve_core::EntryId, cx: &mut Context<Self>) -> Option<Panel> {
         let group = self.duplicates.update(cx, |d, _| d.group(first))?;
         let kept = group.kept;
-        let name = self.engine.shared.index.read().display_name(kept).to_owned();
+        let name = self.engine.shared.index.read().display_name(kept).into_owned();
         let others = group.others();
         let blocker = self.trash.blocker_of(&others, &self.volumes);
         let fact = |l: &'static str, v: String| (SharedString::from(l), SharedString::from(v));
@@ -2632,7 +2646,7 @@ impl Shell {
             .copies
             .iter()
             .map(|&id| inspector::Member {
-                name: index.display_name(id).to_owned().into(),
+                name: index.display_name(id).into_owned().into(),
                 folder: index
                     .parent(id)
                     .map_or_else(String::new, |f| index.path(f).display().to_string())
@@ -2672,7 +2686,7 @@ impl Shell {
                 index.is_dir(id),
                 totals,
                 format!("{:.1}% of {}", totals.on_disk as f64 * 100.0 / whole as f64, base.name(&index)),
-                index.display_name(id).to_owned(),
+                index.display_name(id).into_owned(),
                 index.path(id).display().to_string(),
                 format::time(index.modified(id)),
                 target,
@@ -2794,6 +2808,7 @@ impl Shell {
             actions.push(
                 Item::new("inspector-forget", "Forget…", move |_, window, cx| {
                     let (shell, identity, mount) = (shell.clone(), identity.clone(), mount.clone());
+                    crate::ui::dialog_opened("Forget this Offline Volume?");
                     window.open_alert_dialog(cx, move |dialog, _, _| {
                         let (shell, identity, mount) = (shell.clone(), identity.clone(), mount.clone());
                         dialog
@@ -2868,7 +2883,7 @@ impl Shell {
             kind: "Task",
             tag: Some((tag_label.into(), tone)),
             title: t.label.clone().into(),
-            subtitle: t.paused.then(|| ve_engine::tasks::PAUSED.into()),
+            subtitle: t.paused.then(|| PAUSED.into()),
             facts: vec![
                 fact("Kind", Some(t.kind.name().to_owned())),
                 fact("Started by", Some(t.started_by.who().to_owned())),
@@ -2878,6 +2893,121 @@ impl Shell {
                 fact("Result", result),
             ],
             actions,
+        })
+    }
+
+    /// Runs a window command (`ve_engine::ui`): from the rail, a key, a button, or `ve ui` over
+    /// the engine socket. None changes data.
+    pub fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        match command {
+            Command::Open(page) => self.go(page, cx),
+            Command::Query(text) => self.set_query_text(&text, window, cx),
+            Command::Select(target) => self.select(target, window, cx)?,
+            Command::Moment(moment) => self.set_moment(moment, cx),
+            Command::Status => {}
+        }
+        Ok(())
+    }
+
+    /// Shows `target` in the Inspector, on the page that lists it, as clicking it there does.
+    fn select(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        match target {
+            Target::Entry(path) => {
+                let Some(id) = self.engine.shared.index.read().find_path(&path) else {
+                    return Err(format!("no Entry at {} in the Index", path.display()));
+                };
+                self.show_in_browse(id, window, cx);
+                self.inspected = Some(Inspected::Entry(id));
+            }
+            Target::Location(name) => {
+                let mount = std::path::Path::new(&name);
+                let identity = self
+                    .engine
+                    .shared
+                    .index
+                    .read()
+                    .volumes()
+                    .map(|(_, v)| v)
+                    .find(|v| v.identity == name || v.mount.as_path() == mount || v.name.as_deref() == Some(name.as_str()))
+                    .map(|v| v.identity.clone());
+                let Some(identity) = identity else {
+                    return Err(format!("no Location named {name}"));
+                };
+                self.go(Page::Work, cx);
+                self.inspected = Some(Inspected::Location(identity));
+            }
+            Target::Task(id) => {
+                if self.engine.shared.tasks.find(id).is_none() {
+                    return Err(format!("no Task {id}"));
+                }
+                self.go(Page::Work, cx);
+                self.inspected = Some(Inspected::Task(id));
+            }
+            Target::Process(pid) => {
+                let table = self.engine.perf.processes(self.moment);
+                let Some(id) = table.as_ref().and_then(|t| t.by_pid(pid)).map(|p| p.id) else {
+                    return Err(format!("no process {pid} at the Moment"));
+                };
+                self.inspect_process(id, cx);
+                self.show_process_on_performance(id, cx);
+            }
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    /// The window as `ve ui status` reports it.
+    pub fn status(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Status {
+        let shared = self.engine.shared.clone();
+        let selection = self.inspected.as_ref().and_then(|what| self.selection_of(what));
+        let mut errors: Vec<String> = shared.status.lock().problems.iter().map(|(_, m)| m.clone()).collect();
+        errors.extend(shared.query_error.lock().clone());
+        errors.extend(self.startup_problems.iter().cloned());
+        let dialog = crate::ui::open_dialog(window.has_active_dialog(cx));
+        Status {
+            page: self.page,
+            query: self.query.read(cx).value().to_string(),
+            selection,
+            selected_entries: self.selected_entries(cx).len(),
+            moment: self.moment,
+            dialogs: dialog.into_iter().map(str::to_owned).collect(),
+            errors,
+        }
+    }
+
+    /// What the Inspector shows, as `ve ui status` names it; `None` once it is gone.
+    fn selection_of(&self, what: &Inspected) -> Option<ve_engine::ui::Selection> {
+        let selection = |kind: &'static str, id: String, name: String| Some(ve_engine::ui::Selection { kind, id, name });
+        match what {
+            Inspected::Entry(id) => self.entry_selection("Entry", *id),
+            Inspected::Duplicates(first) => self.entry_selection("Duplicates", *first),
+            Inspected::Location(identity) => {
+                let index = self.engine.shared.index.read();
+                let volume = index.volume_with_identity(identity).and_then(|v| index.volume(v));
+                let name = volume.map(|v| v.name.clone().unwrap_or_else(|| v.mount.display().to_string()));
+                selection("Location", identity.clone(), name.unwrap_or_default())
+            }
+            Inspected::Task(id) => selection("Task", id.to_string(), self.engine.shared.tasks.find(*id)?.label),
+            Inspected::Process(id) => {
+                let table = self.engine.perf.processes(self.moment);
+                let name = table.as_ref().and_then(|t| t.get(*id)).map(|p| p.name.to_string());
+                selection("Process", id.pid.to_string(), name.unwrap_or_default())
+            }
+            Inspected::App(key) => selection("App", key.clone(), String::new()),
+            Inspected::Startup(key) => selection("Startup item", key.clone(), String::new()),
+        }
+    }
+
+    /// An Entry as `ve ui status` names it: its path and name; `None` once it is gone.
+    fn entry_selection(&self, kind: &'static str, id: ve_core::EntryId) -> Option<ve_engine::ui::Selection> {
+        let index = self.engine.shared.index.read();
+        if !index.is_live(id) {
+            return None;
+        }
+        Some(ve_engine::ui::Selection {
+            kind,
+            id: index.path(id).display().to_string(),
+            name: index.display_name(id).into_owned(),
         })
     }
 
@@ -3025,16 +3155,11 @@ impl Render for Shell {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let m = &event.keystroke.modifiers;
                 // Ctrl+1/2/3 switch pages from anywhere, the Query box included; not from
-                // behind an open dialog.
+                // behind an open dialog. Which page each key opens is the command list's.
                 if m.secondary(cx) && !m.alt && !m.shift && !window.has_active_dialog(cx) {
-                    let page = match event.keystroke.key.as_str() {
-                        "1" => Some(Page::Overview),
-                        "2" => Some(Page::Browse),
-                        "3" => Some(Page::Work),
-                        _ => None,
-                    };
-                    if let Some(page) = page {
-                        this.go(page, cx);
+                    let key = event.keystroke.key.as_str();
+                    if let Some(page) = Page::ALL.into_iter().find(|page| page.key() == Some(key)) {
+                        let _ = this.run(Command::Open(page), window, cx);
                         cx.stop_propagation();
                         return;
                     }

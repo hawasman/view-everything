@@ -168,7 +168,7 @@ impl TableDelegate for FlatList {
                 self.rows.insert(
                     row,
                     [
-                        index.display_name(id).to_owned(),
+                        index.display_name(id).into_owned(),
                         folder.unwrap_or_default(),
                         format::size(totals.on_disk),
                         format::size(totals.logical),

@@ -206,8 +206,9 @@ impl Server {
                 connections and TCP traffic per process) and Apps (installed programs with their size, and the Startup \
                 items). Each Module needs its own approval: the first call to one is refused with an approval code \
                 until the user approves this agent; tell the user the code. Nothing here changes a file: \
-                files.propose_trash submits a Proposal (Entries to move to the Trash, with a reason) that the user \
-                applies or dismisses, and proposing needs an approval of its own. \
+                files.propose_trash submits a Proposal (Entries to move to the Trash, with a reason), and \
+                files.propose_cleanup a Cleanup Plan of the Cleanables files.cleanables lists. The user applies or \
+                dismisses each Proposal, and proposing needs an approval of its own. \
                 Every answer is capped in rows; pass next_cursor back as cursor for the next rows.",
         })
     }
@@ -228,8 +229,8 @@ impl Server {
         }
     }
 
-    /// Answers a tool call from the running app, else (Files only) from the saved Index file;
-    /// the second value says which.
+    /// Answers a tool call from the running app, else (Files' Index tools only) from the saved
+    /// Index file; the second value says which.
     fn answer(&mut self, name: &str, arguments: Value) -> Result<(Value, &'static str), Refusal> {
         if agents::proposals::Tool::from_name(name).is_some() {
             return self.propose(name, arguments);
@@ -240,15 +241,21 @@ impl Server {
         let module_name = module.name();
         match app {
             App::Answered(answered) => answered.map(|answer| (answer, "running app")),
-            App::Absent | App::Incompatible if module == Module::Files => {
+            App::Absent | App::Incompatible if files::Tool::from_name(name).is_some() => {
                 self.read_file(&agent, name, arguments).map(|answer| (answer, "saved Index file"))
             }
             App::Absent => Err(Refusal::new(
                 Reason::NotRunning,
-                format!(
-                    "{module_name} is read by the running app, and view-everything is not running. \
+                if name == agents::cleanables::NAME {
+                    "Cleanables are found by the running app's Cleaner, and view-everything is not running. \
                      Ask the user to start view-everything, then call again."
-                ),
+                        .to_owned()
+                } else {
+                    format!(
+                        "{module_name} is read by the running app, and view-everything is not running. \
+                         Ask the user to start view-everything, then call again."
+                    )
+                },
             )),
             App::Incompatible => Err(Refusal::new(
                 Reason::Failed,

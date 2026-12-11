@@ -19,12 +19,14 @@ ve top    [--csv|--json] [--path DIR] [--files] [-n N] [QUERY]...    largest fol
 ve export [--json] [--path DIR] [QUERY]...                           CSV of a Query's results (everything without one)
 ve mcp serve | --list-requests | --approve CODE                      MCP server for agents, and their approval
 ve proposals [--apply ID | --dismiss ID]                             agents' Proposals, and your answer to one
+ve ui COMMAND [ARGS]... | status | commands                          drive the app's open window
 ```
 
 - `ve du` is the same as `ve top`. Under a Query it ranks by Filtered Size.
 - `top` prints `<bytes>\t<path>`.
 - `--index FILE` reads that saved Index file instead of asking the app.
 - `ve mcp` and `ve proposals` are described in [Agents](agents.md).
+- `ve ui` is described [below](#driving-the-window).
 
 The Query is the same [language](query-language.md) as the app's. Quote it for your shell, or put `--` before words that start with `-`.
 
@@ -37,15 +39,53 @@ ve top --files type:video          # the largest videos
 ve export dm:>=2025-01 > recent.csv
 ```
 
+## Driving the window
+
+`ve ui` runs a command in the running app's open window, as its rail, keys and buttons do, so a script, an agent or a test can drive the window without clicking screen coordinates. The window's own controls and `ve ui` go through one list of commands; `ve ui commands` prints it with the arguments:
+
+| Command | What the window does |
+| --- | --- |
+| `open PAGE` | opens a page: `overview` (Ctrl+1), `browse` (Ctrl+2), `cleaner`, `duplicates`, `performance`, `network`, `apps`, `work` (Ctrl+3), `settings`; Cmd instead of Ctrl on macOS |
+| `query [TEXT]...` | sets the Query, as typing it and pressing Enter does; no text clears it |
+| `select entry PATH` | shows the Entry in Browse and in the Inspector |
+| `select location NAME` | opens Work with the Location (by name, mount path or identity) in the Inspector |
+| `select task ID` | opens Work with the Task in the Inspector |
+| `select process PID` | opens Performance with the process in the Inspector |
+| `moment live`, `moment SECONDS`, `moment TIME` | moves the Moment: Live, Unix seconds, or an RFC 3339 time such as `2026-11-14T09:30:00+01:00` |
+| `status` | prints the window's state as JSON |
+
+```sh
+ve ui open browse
+ve ui query 'ext:pdf size:>10mb'
+ve ui select entry ~/Documents/report.pdf
+ve ui status
+```
+
+`status` prints the page, the Query, what the Inspector shows (`selection`: `kind`, `id` and `name`, or `null`), how many Entries the Browse list selects, the Moment (`"live"` or Unix seconds), the titles of open dialogs, and the problems the status strip shows:
+
+```json
+{
+  "page": "browse",
+  "query": "ext:pdf size:>10mb",
+  "selection": { "kind": "Entry", "id": "/home/me/Documents/report.pdf", "name": "report.pdf" },
+  "selected_entries": 0,
+  "moment": "live",
+  "dialogs": [],
+  "errors": []
+}
+```
+
+The other commands print nothing. A command fails, with exit code 2 and the reason on stderr, when the app is not running, when it runs only in the tray with no window open, or when what it names is not there (a path not in the Index, a Task or process that does not exist). No command changes data: Clean, Trash, Empty Trash, Forget and Sync are not commands.
+
 ## Output and exit codes
 
 Last Synced goes to stderr, so pipes stay clean. So does `ve: the app is not running; reading the saved Index file` when `ve` falls back to the file.
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | something was printed |
+| 0 | something was printed (`find`, `top`, `export`), or the `ve ui` command ran |
 | 1 | no match |
-| 2 | a bad argument or Query, or an unreadable Index |
+| 2 | a bad argument or Query, an unreadable Index, or a `ve ui` command that failed |
 
 ## The app's socket
 
@@ -64,6 +104,7 @@ Newline-delimited JSON, one message per line. The client opens with `{"version":
 | `echo` | anything | `result`: the params |
 | `show` | none | shows the window; `result`: `null` |
 | `launcher` | none | opens the [Launcher](launcher.md), or closes it when open; `result`: `null` |
+| `ui` | `command`, `args` (strings, as `ve ui` takes them) | runs the command in the open window; `result`: the window's status, as `ve ui status` prints it; with no window open, an `error` |
 | `launch.match` | `text` | the Launcher's matches: at most 50 `item`s (`kind` (`file` or `folder`), `name`, `path`, `offline`, `remote`), best first; blank text matches nothing; `end`: `count` |
 | `search` | `query`, `path` (absolute), `select` (`matches`, `largest_folders`, `largest_files`), `limit` | one `item` per Entry (`path`, `name`, `is_dir`, `logical_size`, `on_disk_size`, `modified_ns` (`null` when unknown), `category`, `owner`, `owner_kind`); `end`: `count`, `last_synced` |
 | `tasks` | `follow` (bool) | one `item` per running Task (`task`, `kind`, `label`, `done`, `total`, `unit`); following, then one per change, and one with `outcome` when a Task finishes, until none runs; `end`: `{}` |

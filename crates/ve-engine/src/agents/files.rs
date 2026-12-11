@@ -225,7 +225,7 @@ pub fn answer(index: &Index, categories: &CategoryMap, query: Option<&Query>, ca
                     continue;
                 }
                 let t = filter.totals(index, id);
-                let entry = by_category.entry(categories.of_name(index.name(id)).name()).or_default();
+                let entry = by_category.entry(categories.of_name(&index.name(id)).name()).or_default();
                 *entry = (entry.0 + 1, entry.1 + t.logical, entry.2 + t.on_disk);
                 sums = (sums.0 + 1, sums.1 + t.logical, sums.2 + t.on_disk);
             }

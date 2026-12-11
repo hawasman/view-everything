@@ -1,6 +1,6 @@
 //! The saved shapes of Remote (settings) and SyncState (Index) from v0.1.0 must keep loading.
 use std::path::Path;
-use ve_core::{AzureRemote, EntryMeta, FtpRemote, FtpTls, Index, Remote, S3Remote, SyncState, WebdavRemote};
+use ve_core::{AzureRemote, EntryMeta, FtpRemote, FtpTls, Index, Remote, S3Remote, SshRemote, SyncState, WebdavRemote};
 
 #[derive(serde::Deserialize)]
 struct Settings {
@@ -90,6 +90,95 @@ fn an_s3_remote_with_unset_options_survives_a_saved_index() {
     index.save(&path).unwrap();
     let back = Index::load(&path).unwrap();
     assert_eq!(back.volumes().next().unwrap().1.sync, SyncState::S3(remote));
+}
+
+/// bincode's encoding of a string: its length as a u64, then its bytes.
+fn text(out: &mut Vec<u8>, s: &str) {
+    out.extend_from_slice(&(s.len() as u64).to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+}
+
+#[test]
+fn a_v0_1_0_index_reads_its_remotes_from_their_bytes() {
+    // Written out by hand from v0.1.0's types: the variant index as a u32, then each field in
+    // order (an Option as a 0 or 1 byte before its value).
+    let mut ssh = 1u32.to_le_bytes().to_vec();
+    text(&mut ssh, "me@box");
+    text(&mut ssh, "/srv");
+    let mut s3 = 3u32.to_le_bytes().to_vec();
+    text(&mut s3, "b");
+    text(&mut s3, "p");
+    s3.push(1);
+    text(&mut s3, "https://minio.lan:9000");
+    text(&mut s3, "us-east-1");
+    s3.push(0);
+    s3.push(1);
+    text(&mut s3, "work");
+    s3.push(1);
+    text(&mut s3, "AKIA");
+    let mut ftp = 4u32.to_le_bytes().to_vec();
+    text(&mut ftp, "ftp.example.com");
+    ftp.extend_from_slice(&2121u16.to_le_bytes());
+    text(&mut ftp, "me");
+    text(&mut ftp, "/pub");
+    ftp.extend_from_slice(&1u32.to_le_bytes());
+    let s3_remote = S3Remote::new("b", "p", "minio.lan:9000", "us-east-1", false, "work", "AKIA").unwrap();
+    let ftp_remote = FtpRemote::new("ftp.example.com", 2121, "me", "/pub", FtpTls::Plain).unwrap();
+    let cases = [
+        (ssh, SyncState::Ssh(SshRemote::new("me@box", "/srv").unwrap())),
+        (s3, SyncState::S3(s3_remote)),
+        (ftp, SyncState::Ftp(ftp_remote)),
+    ];
+    for (bytes, state) in cases {
+        assert_eq!(bincode::deserialize::<SyncState>(&bytes).unwrap(), state);
+        assert_eq!(bincode::serialize(&state).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn every_remote_kind_keeps_its_filesystem_type_tag_and_secret_rules() {
+    let remotes = [
+        (Remote::new("me@box", "/srv").unwrap(), "ssh", "SSH", false, false),
+        (
+            Remote::S3(S3Remote::new("b", "", "", "us-east-1", false, "", "AKIA").unwrap()),
+            "s3",
+            "S3",
+            true,
+            true,
+        ),
+        (
+            Remote::Ftp(FtpRemote::new("h", 21, "anonymous", "/", FtpTls::Explicit).unwrap()),
+            "ftp",
+            "FTP",
+            true,
+            false,
+        ),
+        (
+            Remote::Webdav(WebdavRemote::new("https://h/dav", "").unwrap()),
+            "webdav",
+            "WebDAV",
+            false,
+            false,
+        ),
+        (
+            Remote::Azure(AzureRemote::new("acct", "c", "", "", false).unwrap()),
+            "azure",
+            "Azure Blob",
+            true,
+            true,
+        ),
+    ];
+    let mut index = Index::new();
+    for (remote, fs_type, kind, has_secret, needs_secret) in remotes {
+        let id = index.add_remote(&remote);
+        let volume = index.volume(id).unwrap();
+        assert_eq!(volume.fs_type, fs_type);
+        assert_eq!(volume.remote(), Some(remote.clone()));
+        assert_eq!(
+            (remote.kind(), remote.has_secret(), remote.needs_secret()),
+            (kind, has_secret, needs_secret)
+        );
+    }
 }
 
 #[test]
