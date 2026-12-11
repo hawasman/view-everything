@@ -44,6 +44,13 @@ impl Default for State {
     }
 }
 
+impl State {
+    /// Every problem the status strip shows: the Engine's, the Query's, then startup's.
+    pub fn problems(&self) -> impl Iterator<Item = &String> {
+        self.snapshot.problems.iter().chain(&self.startup_problems)
+    }
+}
+
 /// The Sync's part of the status strip.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Stage {

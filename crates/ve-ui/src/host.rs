@@ -11,7 +11,7 @@ use std::time::Duration;
 use rune::AppHandle;
 use ve_engine::permissions::Hooks;
 use ve_engine::socket::{self, Claim, Listener, Surface};
-use ve_engine::ui;
+use ve_engine::ui::{self, Command, Page, Selection};
 use ve_engine::{Config, Engine};
 use ve_ui_model::settings::Settings;
 
@@ -128,8 +128,29 @@ impl Sampler {
     }
 }
 
+/// What the window runs for one `ui` call.
+enum Step {
+    Run(Command),
+    Show(Page, Selection),
+}
+
+/// Runs `f` on the window's UI thread and waits for its answer.
+fn on_window<T: Send + 'static>(
+    app: &AppHandle<State>,
+    f: impl FnOnce(&mut State) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (reply, answer) = sync_channel(1);
+    app.update(move |s, _| {
+        let _ = reply.send(f(s));
+    });
+    answer
+        .recv_timeout(UI_TIMEOUT)
+        .unwrap_or_else(|_| Err("the window did not answer in time".to_owned()))
+}
+
 /// Serves the engine socket: `show` opens the window, `ui` runs a command on it.
 pub fn serve(listener: Listener, engine: Arc<Engine>, app: AppHandle<State>) {
+    let engine_for_ui = engine.clone();
     let show: socket::Show = {
         let app = app.clone();
         Arc::new(move |surface| match surface {
@@ -142,13 +163,23 @@ pub fn serve(listener: Listener, engine: Arc<Engine>, app: AppHandle<State>) {
         if !app.is_visible() {
             return Err(ui::NO_WINDOW.to_owned());
         }
-        let (reply, answer) = sync_channel(1);
-        app.update(move |s, _| {
-            let _ = reply.send(commands::run(s, command).map(|()| commands::status(s)));
-        });
-        answer
-            .recv_timeout(UI_TIMEOUT)
-            .unwrap_or_else(|_| Err("the window did not answer in time".to_owned()))
+        // `select` reads the Index, whose lock a Sync can hold: resolve it here, off the UI
+        // thread, at the window's Moment, then hand the window only the answer.
+        let step = match command {
+            Command::Select(target) => {
+                let moment = on_window(&app, |s| Ok(s.moment))?;
+                let (page, selection) = commands::resolve(&engine_for_ui, target, moment)?;
+                Step::Show(page, selection)
+            }
+            other => Step::Run(other),
+        };
+        on_window(&app, move |s| {
+            match step {
+                Step::Show(page, selection) => commands::show(s, page, selection),
+                Step::Run(command) => commands::run(s, command)?,
+            }
+            Ok(commands::status(s))
+        })
     });
     socket::serve(listener, engine, show, window);
 }

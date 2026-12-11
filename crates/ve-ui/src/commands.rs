@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use ve_engine::Engine;
 use ve_engine::timeline::Moment;
 use ve_engine::ui::{Command, Page, Selection, Status, Target};
 
@@ -60,12 +61,27 @@ pub fn escape(s: &mut State) -> bool {
     s.selection.take().is_some()
 }
 
-/// Puts `target` in the Inspector, on the page that lists it.
+/// Puts `target` in the Inspector, on the page that lists it. Takes the Index's read lock on
+/// this thread; the engine socket resolves the target off the UI thread first ([`resolve`]).
 fn select(s: &mut State, target: Target) -> Result<(), String> {
     let Some(engine) = s.engine.clone() else {
         return Err("no Index is loaded in this window".to_owned());
     };
-    let (page, selection) = match target {
+    let (page, selection) = resolve(&engine, target, s.moment)?;
+    show(s, page, selection);
+    Ok(())
+}
+
+/// Shows `selection` in the Inspector on `page`.
+pub fn show(s: &mut State, page: Page, selection: Selection) {
+    open(s, page);
+    s.selection = Some(selection);
+}
+
+/// What `target` is and the page that lists it, read from the Engine at `moment`. Takes the
+/// Index's read lock, which a Sync can hold: call it off the UI thread.
+pub fn resolve(engine: &Engine, target: Target, moment: Moment) -> Result<(Page, Selection), String> {
+    Ok(match target {
         Target::Entry(path) => {
             let index = engine.shared.index.read();
             let id = index
@@ -103,7 +119,7 @@ fn select(s: &mut State, target: Target) -> Result<(), String> {
             (Page::Work, selection)
         }
         Target::Process(pid) => {
-            let table = engine.perf.processes(s.moment);
+            let table = engine.perf.processes(moment);
             let process = table
                 .as_ref()
                 .and_then(|t| t.by_pid(pid))
@@ -115,16 +131,12 @@ fn select(s: &mut State, target: Target) -> Result<(), String> {
             };
             (Page::Performance, selection)
         }
-    };
-    open(s, page);
-    s.selection = Some(selection);
-    Ok(())
+    })
 }
 
 /// The window as `ve ui status` reports it.
 pub fn status(s: &State) -> Status {
-    let mut errors = s.snapshot.problems.clone();
-    errors.extend(s.startup_problems.iter().cloned());
+    let errors = s.problems().cloned().collect();
     Status {
         page: s.page,
         query: s.query.text.clone(),

@@ -17,16 +17,15 @@ pub fn view(s: &State, p: &Palette) -> El {
         .key("rail")
         .w(theme::RAIL_W)
         .h_full()
-        .pt(20.0)
+        .pt(theme::GAP)
         .px(theme::GAP)
         .pb(theme::GAP)
-        .gap(2.0)
         .fill(p.ground)
         .border_sides([0.0, 1.0, 0.0, 0.0], p.border)
         .child(
             row()
                 .h(theme::NAV_ROW)
-                .px(8.0)
+                .px(theme::INNER)
                 .center_y()
                 .child(text(ve_ui_model::APP_NAME).font(theme::BODY_STRONG).color(p.text)),
         );
@@ -36,9 +35,9 @@ pub fn view(s: &State, p: &Palette) -> El {
             rail = rail.child(
                 row()
                     .key(format!("rail/group/{}", def.group.unwrap_or_default()))
-                    .h(28.0)
-                    .px(8.0)
-                    .pt(12.0)
+                    .h(theme::NAV_ROW)
+                    .px(theme::INNER)
+                    .pt(theme::GAP)
                     .center_y()
                     .child(text(def.group.unwrap_or_default()).font(theme::SMALL).color(p.muted)),
             );
@@ -53,7 +52,11 @@ pub fn view(s: &State, p: &Palette) -> El {
 /// A rail row; the shown page's row is filled.
 fn nav(def: &'static PageDef, s: &State, p: &Palette) -> El {
     let chosen = s.page == def.page;
-    let indent = if def.group.is_some() { 20.0 } else { 8.0 };
+    let indent = if def.group.is_some() {
+        theme::INNER + theme::GAP
+    } else {
+        theme::INNER
+    };
     let page = def.page;
     let mut r = row()
         .key(format!("rail/{}", page.name()))
@@ -61,7 +64,7 @@ fn nav(def: &'static PageDef, s: &State, p: &Palette) -> El {
         .label(def.rail_label())
         .h(theme::NAV_ROW)
         .pl(indent)
-        .pr(8.0)
+        .pr(theme::INNER)
         .center_y()
         .radius(theme::RADIUS_CONTROL)
         .hover(p.active)
@@ -99,8 +102,8 @@ fn work_block(s: &State, p: &Palette) -> El {
         .role("tab")
         .label("Work")
         .w_full()
-        .padding(10.0)
-        .gap(4.0)
+        .padding(theme::INNER)
+        .gap(theme::TIGHT)
         .radius(theme::RADIUS_CARD)
         .fill(if chosen { p.active } else { p.surface })
         .border(1.0, p.border)
@@ -112,7 +115,11 @@ fn work_block(s: &State, p: &Palette) -> El {
             row()
                 .w_full()
                 .child(text("Work").font(theme::BODY_STRONG).color(p.text).grow(1.0))
-                .child(text(crate::keys::chord("3").as_str()).font(theme::SMALL).color(p.muted)),
+                .children(
+                    Page::Work
+                        .key()
+                        .map(|k| text(crate::keys::chord(k).as_str()).font(theme::SMALL).color(p.muted)),
+                ),
         )
         .child(text(tasks.as_str()).font(theme::SMALL).color(p.muted))
         .child(text(locations.as_str()).font(theme::SMALL).color(p.muted))

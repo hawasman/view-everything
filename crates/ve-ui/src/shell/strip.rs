@@ -4,7 +4,7 @@
 use rune::{El, row, text};
 use ve_engine::format::count;
 
-use crate::state::{Snapshot, Stage, State};
+use crate::state::{Stage, State};
 use crate::theme::{self, Palette};
 use crate::widgets::{divider, dot};
 
@@ -30,7 +30,8 @@ fn item(text: impl Into<String>, tone: Tone) -> Item {
 
 /// The strip's left-hand items, in order. Dividers go only between items, so with no Task
 /// running the strip starts with Last Synced (#107).
-pub fn items(snap: &Snapshot, startup_problems: &[String]) -> Vec<Item> {
+pub fn items(s: &State) -> Vec<Item> {
+    let snap = &s.snapshot;
     let mut items = Vec::new();
     match &snap.stage {
         Stage::Loading => items.push(item("Loading the saved Index…", Tone::Running)),
@@ -62,7 +63,7 @@ pub fn items(snap: &Snapshot, startup_problems: &[String]) -> Vec<Item> {
     if snap.unreadable > 0 {
         items.push(item(format!("{} folders unreadable", count(snap.unreadable)), Tone::Plain));
     }
-    for problem in snap.problems.iter().chain(startup_problems) {
+    for problem in s.problems() {
         items.push(item(problem.clone(), Tone::Warning));
     }
     items
@@ -74,28 +75,26 @@ pub fn view(s: &State, p: &Palette) -> El {
         .w_full()
         .h(theme::STRIP_H)
         .px(theme::PAD)
-        .gap(16.0)
+        .gap(theme::GAP)
         .center_y()
         .fill(p.ground)
         .border_sides([1.0, 0.0, 0.0, 0.0], p.border)
         .clip_x();
-    for (i, it) in items(&s.snapshot, &s.startup_problems).into_iter().enumerate() {
+    for (i, it) in items(s).into_iter().enumerate() {
         if i > 0 {
             strip = strip.child(divider(format!("strip/divider/{i}"), p));
         }
         let ink = if it.tone == Tone::Warning { p.warning } else { p.muted };
-        let mut line = row().key(format!("strip/item/{i}")).gap(8.0).center_y().shrink();
-        match it.tone {
-            Tone::Running => line = line.child(dot(p.accent)),
-            Tone::Warning if i == 0 => line = line.child(dot(p.warning)),
-            _ => {}
+        let mut line = row().key(format!("strip/item/{i}")).gap(theme::INNER).center_y().shrink();
+        if it.tone == Tone::Running {
+            line = line.child(dot(p.accent));
         }
         strip = strip.child(line.child(text(it.text.as_str()).font(theme::SMALL).color(ink).truncate()));
     }
     strip.child(rune::el().grow(1.0)).child(
         row()
             .key("strip/entries")
-            .gap(4.0)
+            .gap(theme::TIGHT)
             .child(text(count(s.snapshot.entries).as_str()).font(theme::SMALL).color(p.text))
             .child(text("Entries").font(theme::SMALL).color(p.muted)),
     )
@@ -104,6 +103,7 @@ pub fn view(s: &State, p: &Palette) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::Snapshot;
 
     fn idle() -> Snapshot {
         Snapshot {
@@ -117,7 +117,10 @@ mod tests {
 
     #[test]
     fn with_no_task_running_the_strip_starts_with_last_synced() {
-        let items = items(&idle(), &[]);
+        let items = items(&State {
+            snapshot: idle(),
+            ..State::default()
+        });
         assert!(items[0].text.starts_with("Last synced"), "{items:?}");
     }
 
@@ -133,7 +136,11 @@ mod tests {
             },
             ..idle()
         };
-        let items = items(&snap, &["Settings ignored: bad".into()]);
+        let items = items(&State {
+            snapshot: snap,
+            startup_problems: vec!["Settings ignored: bad".into()],
+            ..State::default()
+        });
         let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
         assert_eq!(texts[0], "Syncing Data — 1,500 Entries read, 3s");
         assert!(texts[1].starts_with("Last synced"));
@@ -146,6 +153,10 @@ mod tests {
             stage: Stage::Loading,
             ..idle()
         };
-        assert_eq!(items(&snap, &[]).len(), 1);
+        let s = State {
+            snapshot: snap,
+            ..State::default()
+        };
+        assert_eq!(items(&s).len(), 1);
     }
 }

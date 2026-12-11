@@ -34,7 +34,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, p: &Palette) -> El {
 
 /// The Query: `/` focuses it from any page; Esc drops its terms, then its scope.
 fn query_box(s: &State, p: &Palette) -> El {
-    let field = text_input(&s.query, theme::BODY.lh(22.0))
+    let field = text_input(&s.query, theme::BODY)
         .key("query")
         .label("Query")
         .single_line()
@@ -46,11 +46,11 @@ fn query_box(s: &State, p: &Palette) -> El {
     let mut b = row()
         .key("query-box")
         .grow(1.0)
-        .max_w(720.0)
+        .max_w(theme::QUERY_MAX_W)
         .h(theme::CONTROL_H)
-        .pl(8.0)
-        .pr(14.0)
-        .gap(8.0)
+        .pl(theme::INNER)
+        .pr(theme::GAP)
+        .gap(theme::INNER)
         .center_y()
         .radius(theme::RADIUS_CONTROL)
         .fill(p.surface)
@@ -63,7 +63,7 @@ fn query_box(s: &State, p: &Palette) -> El {
                 .key("query/clear")
                 .role("button")
                 .label("Clear the Query")
-                .size(20.0, 20.0)
+                .size(theme::CHIP_H, theme::CHIP_H)
                 .center()
                 .radius(theme::RADIUS_CHIP)
                 .hover(p.active)

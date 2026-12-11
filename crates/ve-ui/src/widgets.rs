@@ -72,8 +72,8 @@ pub fn page_title(words: &str, p: &Palette) -> El {
 pub fn tag(key: &str, words: &str, p: &Palette) -> El {
     row()
         .key(key)
-        .h(22.0)
-        .px(8.0)
+        .h(theme::CHIP_H)
+        .px(theme::INNER)
         .center_y()
         .radius(theme::RADIUS_CHIP)
         .fill(p.raised)
@@ -82,7 +82,7 @@ pub fn tag(key: &str, words: &str, p: &Palette) -> El {
 
 /// A 1px vertical divider, as between the status strip's items.
 pub fn divider(key: String, p: &Palette) -> El {
-    el().key(key).w(1.0).h(14.0).fill(p.rule)
+    el().key(key).w(1.0).h(theme::DIVIDER_H).fill(p.rule)
 }
 
 /// A dot in `color`, before a line that reports something running.

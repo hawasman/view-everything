@@ -27,12 +27,20 @@ pub const BODY_STRONG: TextStyle = TextStyle::new(14.0, 500.0);
 
 /// The one gap between siblings.
 pub const GAP: f32 = 12.0;
+/// Inside one control or item: an icon or dot and its label, a chip's sides, a field's edge.
+pub const INNER: f32 = 8.0;
+/// Between the lines of one block (a rail card's lines, a number and its unit).
+pub const TIGHT: f32 = 4.0;
 /// The page gutter, and the title bar's and status strip's side padding.
 pub const PAD: f32 = 24.0;
 pub const CARD_PAD: f32 = 20.0;
 pub const CONTROL_H: f32 = 36.0;
 pub const CONTROL_H_SMALL: f32 = 28.0;
 pub const NAV_ROW: f32 = 32.0;
+/// A tag or chip, and the clear button inside a field.
+pub const CHIP_H: f32 = 22.0;
+/// A vertical divider between items on one line.
+pub const DIVIDER_H: f32 = 14.0;
 pub const ROW_H: f32 = 44.0;
 
 /// The shell's fixed parts.
@@ -41,6 +49,8 @@ pub const RAIL_W: f32 = 240.0;
 pub const INSPECTOR_W: f32 = 300.0;
 pub const DOCK_H: f32 = 40.0;
 pub const STRIP_H: f32 = 32.0;
+/// The Query box is wide enough to read whole, and no wider.
+pub const QUERY_MAX_W: f32 = 720.0;
 /// The window's size when it opens, and the smallest it may be.
 pub const WINDOW: (f32, f32) = (1440.0, 900.0);
 pub const WINDOW_MIN: (f32, f32) = (720.0, 480.0);

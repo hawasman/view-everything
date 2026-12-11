@@ -70,7 +70,8 @@ the shell's: ask before changing it.
   `warning` only on what needs a look; no gradients, no shadows at rest.
 - **Type:** five sizes only: `TITLE` 24, `SECTION` 16, `KPI` 30, `BODY` 14, `SMALL` 12
   (`BODY_STRONG` is `BODY` at weight 500).
-- **Spacing:** one gap, `GAP` 12; page gutter `PAD` 24; `CARD_PAD` 20 inside cards; controls
+- **Spacing:** one gap between siblings, `GAP` 12; `INNER` 8 inside one control or item,
+  `TIGHT` 4 between the lines of one block; page gutter `PAD` 24; `CARD_PAD` 20 inside cards; controls
   `CONTROL_H` 36 (`CONTROL_H_SMALL` 28); rail rows `NAV_ROW` 32; table rows `ROW_H` 44.
 - **Edges:** 1px `border`; corners `RADIUS_CARD` 8, `RADIUS_CONTROL` 6, `RADIUS_CHIP` 4.
 - **Buttons** come from `widgets::button`: a disabled button of any kind has the muted fill and
@@ -79,5 +80,6 @@ the shell's: ask before changing it.
 
 ## Rune
 
-Pinned with the rest of the workspace (ADR-0018, the root `Cargo.toml`). Where Rune is in the way,
+The `rune` dependency in this crate's `Cargo.toml` and the root `Cargo.toml`'s `[patch.crates-io]`
+entries share one URL and rev (ADR-0018); they change together, only between Runs. Where Rune is in the way,
 work around it here with a comment naming the limitation, or ask before patching the fork.
