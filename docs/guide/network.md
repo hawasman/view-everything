@@ -60,3 +60,13 @@ Connections are read every two seconds, with the process table. Live lists every
 Network is recorded with Performance, in the same samples: once a second, kept for the last hour, and boiled down per minute for 30 days, on disk beside the Index ([When it records](performance.md#when-it-records), [ADR-0019](../adr/0019-timeline-storage-format-and-retention.md)). On the Network page the **Timeline dock** shows that hour as bars of the busiest second in each column, received plus sent, scaled to the hour's peak (the caption gives it). Press or drag on it to move the **Moment** there; **Back to Live** returns. Seconds with no sample are gaps, drawn blank.
 
 It reads `/proc/net/dev` once a second, alongside the Performance counters, and `/proc/net/tcp`, `tcp6`, `udp` and `udp6` every two seconds, with each TCP socket's byte counts from the kernel's socket diagnostics (`sock_diag`, as `ss -ti` does); it finds each socket's process, and the executable it runs, through the `/proc/<pid>` of your own processes only. With the Traffic helper running, Traffic comes from its counts instead.
+
+### Marks
+
+The per-minute record marks three things, for the Network page's Timeline to show and for the Overview:
+
+- **Spike**: a minute whose Traffic received or sent is above the 99th percentile of the minutes of the past 7 days and at least 10 MB, so a quiet machine is never marked. Consecutive marked minutes are one spike, named by the Program that moved the most in it and that Program's top Destination.
+- **New Program**: a Program's first Traffic ever recorded (within the 30 days kept).
+- **New Destination**: a Destination a Program never reached before; a new Program's Destinations are not marked again.
+
+A minute is marked once it is rolled up, at its end. Marks raise no notification. The Overview's "Talking on the network" answer ends with the latest spike of the last 24 hours, e.g. "14:02–14:09: Steam received 3.1 GB from cdn.steamstatic.com".

@@ -31,6 +31,15 @@ pub struct State {
     pub table_demo: Option<crate::table::Table>,
     /// The Overview's reading and its Recently modified Query editor.
     pub overview: crate::pages::overview::OverviewState,
+    pub browse: crate::pages::browse::BrowseState,
+    /// The entry actions' menu, Trash dialog and note.
+    pub actions: crate::actions::Actions,
+    /// Performance's sample, Processes table and lane.
+    pub performance: crate::pages::performance::PerformanceState,
+    /// Apps' lists and tables.
+    pub apps: crate::pages::apps::AppsState,
+    /// The Cleaner's Cleanables, Cleanup Plan and table.
+    pub cleaner: crate::pages::cleaner::CleanerState,
 }
 
 impl Default for State {
@@ -48,6 +57,11 @@ impl Default for State {
             engine: None,
             table_demo: None,
             overview: Default::default(),
+            browse: Default::default(),
+            actions: Default::default(),
+            performance: Default::default(),
+            apps: Default::default(),
+            cleaner: Default::default(),
         }
     }
 }

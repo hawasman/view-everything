@@ -293,6 +293,7 @@ impl DashboardPage {
                             talking: talking_answer(
                                 &engine.net.summary(from, now),
                                 engine.net.live().and_then(|n| n.connections.value().and_then(|c| talker(c))),
+                                engine.net.latest_spike(now).as_ref(),
                             ),
                         }
                     })

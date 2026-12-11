@@ -10,6 +10,7 @@
 // Release builds on Windows are GUI apps without a console window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod actions;
 mod commands;
 mod controls;
 mod hooks;
@@ -126,6 +127,7 @@ fn main() {
         let engine = host::start_engine(&settings, categories, sampler.repaint());
         sampler.run(engine.clone(), handle.clone());
         pages::overview::start(engine.clone(), handle.clone());
+        pages::cleaner::start(engine.clone(), handle.clone());
         engine
     });
     let (launcher, _) = app.window(launcher::window(

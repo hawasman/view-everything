@@ -241,3 +241,69 @@ fn frame_times() {
         .collect();
     report("End/Home", jumps);
 }
+
+/// Rows named by one word each, the same thing across readings by that word.
+struct Named(Vec<&'static str>);
+
+impl Rows for Named {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn cell(&self, id: u32, _: usize) -> Cow<'_, str> {
+        Cow::Borrowed(self.0[id as usize])
+    }
+
+    fn sorted(&self, _: usize, descending: bool) -> Vec<u32> {
+        let mut ids: Vec<u32> = (0..self.0.len() as u32).collect();
+        ids.sort_by_key(|&id| self.0[id as usize]);
+        if descending {
+            ids.reverse();
+        }
+        ids
+    }
+
+    fn inspect(&self, id: u32) -> Inspected {
+        Inspected {
+            kind: "Entry",
+            id: self.0[id as usize].to_owned(),
+            name: self.0[id as usize].to_owned(),
+        }
+    }
+
+    fn same(&self, id: u32) -> u64 {
+        self.0[id as usize].bytes().fold(0, |h, b| h * 31 + u64::from(b))
+    }
+}
+
+#[test]
+fn new_rows_keep_the_selected_row_and_its_place_and_draw_their_own_text() {
+    let mut t = Table::new("named", demo::COLUMNS, Arc::new(Named(vec!["a", "b", "c"])));
+    t.click(1, Mods::default());
+    let generation = t.generation;
+    // "a" went, "x" came, the ids moved.
+    t.set_rows(Arc::new(Named(vec!["x", "c", "b"])));
+    assert_eq!(t.len(), 3);
+    assert_eq!(t.selected_ids().collect::<Vec<_>>(), [2]);
+    // "b" and "c" keep their order, "x" goes last until the sort runs again.
+    assert_eq!(t.order.rows, [2, 1, 0]);
+    assert_eq!(t.selection().cursor(), Some(0));
+    assert_ne!(t.generation, generation);
+}
+
+#[test]
+fn new_rows_are_sorted_again_by_the_table_sort() {
+    let mut t = Table::new("named", demo::COLUMNS, Arc::new(Named(vec!["b", "a"])));
+    t.apply_sort(Sort { col: 0, descending: false }, Order::new(vec![1, 0]));
+    t.set_rows(Arc::new(Named(vec!["c", "b", "a"])));
+    assert_eq!(t.sorting, Some(Sort { col: 0, descending: false }));
+    for _ in 0..500 {
+        let done = t.sorted.lock().unwrap().take();
+        if let Some((by, order)) = done {
+            t.apply_sort(by, order);
+            break;
+        }
+        thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(t.order.rows, [2, 1, 0]);
+}

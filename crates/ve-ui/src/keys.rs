@@ -52,6 +52,8 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.query.focused = true;
             true
         }
+        // An open menu or dialog of the entry actions closes on its own Esc.
+        Action::Escape if s.actions.is_open() || s.browse.saved.is_some() => false,
         Action::Escape => commands::escape(s),
     }
 }
