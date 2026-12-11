@@ -11,7 +11,7 @@ use std::time::Duration;
 use rune::AppHandle;
 use ve_core::{Category, CategoryMap, Totals};
 use ve_engine::Engine;
-use ve_engine::cleaner::rules::{Cleanable, Group, Rules};
+use ve_engine::cleaner::rules::{Cleanable, Group, Rules, admin_command};
 use ve_engine::cleaner::{self, Ages};
 use ve_engine::format::size;
 use ve_engine::tasks::TaskKind;
@@ -50,6 +50,8 @@ pub struct Look {
     pub breakdown: Arc<(Vec<Share>, u64)>,
 }
 
+/// The Cleanables and their breakdown change only with `version` (`Found::version` is bumped each
+/// time a look replaces them), so they are compared by it.
 impl PartialEq for Look {
     fn eq(&self, o: &Look) -> bool {
         self.version == o.version
@@ -246,6 +248,11 @@ impl Rows for CleanRows {
             0 if self.admin && c.rule.is_command() => Cow::Borrowed("–"),
             0 => Cow::Borrowed(if self.is_ticked(id) { "✓" } else { "" }),
             1 => Cow::Owned(c.path.display().to_string()),
+            2 if self.admin && c.rule.is_command() => Cow::Owned(format!(
+                "{}: a command rule is not run with admin rights; run it yourself",
+                c.rule.name
+            )),
+            2 if self.admin => Cow::Owned(format!("{}: {}", c.rule.name, admin_command(std::slice::from_ref(&c.path)))),
             2 => Cow::Owned(by(c)),
             _ if c.rule.is_command() => Cow::Owned(format!("~{}", size(c.on_disk))),
             _ => Cow::Owned(size(c.on_disk)),

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use rune::{Cx, El, Tx, col, el, row, text};
 use ve_core::CategoryMap;
 use ve_engine::cleaner::rules::{CAN_ELEVATE, Cleanable, CommandReport, Group, Outcome, admin_command};
-use ve_engine::cleaner::{self, Planned};
+use ve_engine::cleaner::{self, Ages, Planned};
 use ve_engine::format::{count, counted, size};
 use ve_engine::ui::Page;
 
@@ -46,6 +46,8 @@ const SHARES: usize = 5;
 const BAR_H: f32 = 8.0;
 const SWATCH: f32 = 10.0;
 const REPORT_MAX_H: f32 = 120.0;
+/// The most the admin command takes in its dialog.
+const COMMAND_MAX_H: f32 = 160.0;
 
 type Key = (String, PathBuf);
 
@@ -99,20 +101,29 @@ pub struct CleanerState {
     admin_report: Vec<(PathBuf, String)>,
     /// Hands a finished Clean back to the window; `None` in a headless run.
     pub handle: Option<rune::AppHandle<State>>,
+    /// The age limits last handed to the Cleaner from Settings.
+    pushed_ages: Option<Ages>,
+}
+
+/// The user's own Cleanables in `ticked`.
+fn ticked_own<'a>(look: &'a Look, ticked: &'a HashSet<Key>) -> impl Iterator<Item = &'a Cleanable> {
+    look.own.iter().filter(|c| ticked.contains(&c.key()))
+}
+
+/// The admin-only Cleanables in `ticked` that can run (a command rule never runs elevated).
+fn ticked_admin<'a>(look: &'a Look, ticked: &'a HashSet<Key>) -> impl Iterator<Item = &'a Cleanable> {
+    look.admin.iter().filter(|c| !c.rule.is_command() && ticked.contains(&c.key()))
 }
 
 impl CleanerState {
     /// The Cleanables the Cleanup Plan holds of the user's own.
     fn plan(&self) -> impl Iterator<Item = &Cleanable> {
-        self.look.own.iter().filter(|c| self.ticked.contains(&c.key()))
+        ticked_own(&self.look, &self.ticked)
     }
 
-    /// The admin-only Cleanables ticked that can run (a command rule never runs elevated).
+    /// The admin part of the Cleanup Plan.
     fn admin_plan(&self) -> impl Iterator<Item = &Cleanable> {
-        self.look
-            .admin
-            .iter()
-            .filter(|c| !c.rule.is_command() && self.admin_ticked.contains(&c.key()))
+        ticked_admin(&self.look, &self.admin_ticked)
     }
 
     /// A tab per group, and Admin only when it has anything to say.
@@ -163,13 +174,8 @@ impl CleanerState {
             let map = self
                 .categories
                 .get_or_insert_with(|| ve_ui_model::settings::load_categories().unwrap_or_else(|_| CategoryMap::builtin()));
-            let own = self.look.own.iter().filter(|c| self.ticked.contains(&c.key()));
-            let admin = self
-                .look
-                .admin
-                .iter()
-                .filter(|c| !c.rule.is_command() && self.admin_ticked.contains(&c.key()));
-            self.plan_shares = model::breakdown(own.chain(admin), map);
+            let plan = ticked_own(&self.look, &self.ticked).chain(ticked_admin(&self.look, &self.admin_ticked));
+            self.plan_shares = model::breakdown(plan, map);
         }
     }
 
@@ -202,12 +208,33 @@ impl CleanerState {
 /// A new [`Look`] from the reader, on the UI thread.
 fn take(s: &mut State, look: Look, tx: &mut Tx) {
     let st = &mut s.cleaner;
-    let fresh = look.version != st.applied;
+    // New age limits start the Cleanup Plan over with the new pre-ticking, as rc.1 did.
+    let new_ages = look.ages != st.look.ages && st.applied != 0;
+    if new_ages {
+        st.known.clear();
+        st.ticked.clear();
+    }
+    let fresh = new_ages || look.version != st.applied;
     st.look = Arc::new(look);
     if fresh {
         st.apply(chrono::Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX));
         st.recount();
         new_table(s, tx);
+    }
+}
+
+/// At the start of every frame (through `hooks`): hands the Cleaner the age limits Settings
+/// holds, once they change. Only a lock on the Cleaner's own state; never the Index.
+pub fn poll(s: &mut State) {
+    let Some(engine) = &s.engine else { return };
+    let settings = &s.settings.settings;
+    let ages = Ages {
+        temp_days: settings.cleaner_temp_days,
+        build_days: settings.cleaner_build_days,
+    };
+    if s.cleaner.pushed_ages != Some(ages) {
+        s.cleaner.pushed_ages = Some(ages);
+        engine.shared.cleaner.set_ages(ages);
     }
 }
 
@@ -299,12 +326,14 @@ fn plan_bar(s: &State, p: &Palette) -> El {
     let busy = st.look.clean.is_some();
     let admin_why = if !CAN_ELEVATE {
         Some("This system cannot run the command elevated from here; run it yourself.")
-    } else if admin_n == 0 && !st.look.admin.is_empty() {
+    } else if st.look.admin.is_empty() {
+        Some("Nothing here needs admin rights.")
+    } else if admin_n == 0 {
         Some("Tick something under Admin only first.")
     } else {
         None
     };
-    let mut buttons = row()
+    let buttons = row()
         .key("cleaner/plan")
         .w_full()
         .gap(theme::INNER)
@@ -321,21 +350,20 @@ fn plan_bar(s: &State, p: &Palette) -> El {
         .child(widgets::button(
             "cleaner/clean",
             "Clean",
-            Button::Primary,
+            // The open dialog's button is the one primary while it asks.
+            if st.confirm.is_some() { Button::Secondary } else { Button::Primary },
             busy || n == 0,
             p,
             |s: &mut State, _: &mut Tx| s.cleaner.confirm = Some(Confirm::Clean),
-        ));
-    if !st.look.admin.is_empty() || !CAN_ELEVATE {
-        buttons = buttons.child(widgets::button(
+        ))
+        .child(widgets::button(
             "cleaner/admin-clean",
             "Clean as admin…",
             Button::Secondary,
-            busy || admin_why.is_some() || admin_n == 0,
+            busy || admin_why.is_some(),
             p,
             |s: &mut State, _: &mut Tx| s.cleaner.confirm = Some(Confirm::Admin),
         ));
-    }
     let mut bar = card("cleaner/plan-card", p).child(buttons);
     let line = if let Some((done, total)) = st.look.clean {
         let what = if st.cleaning_admin { "Cleanables (as admin)" } else { "Cleanables" };
@@ -439,6 +467,15 @@ fn list(s: &State, p: &Palette) -> El {
             },
         ));
     }
+    let one = st.table.as_ref().is_some_and(|t| t.selection().count() == 1);
+    search = search.child(widgets::button(
+        "cleaner/show",
+        "Show in Browse",
+        Button::Secondary,
+        !one || s.engine.is_none(),
+        p,
+        |s: &mut State, _: &mut Tx| show_in_browse(s),
+    ));
     search = search.child(widgets::button(
         "cleaner/look-again",
         "Look again",
@@ -521,6 +558,40 @@ fn list(s: &State, p: &Palette) -> El {
         list.child(text(words).key("cleaner/empty").font(theme::BODY).color(p.muted))
     } else {
         list.child(table::view(s, |s| s.cleaner.table.as_ref(), |s| s.cleaner.table.as_mut(), p))
+    }
+}
+
+/// Opens Browse on the selected Cleanable: its folder, or the folder a file sits in. The Query
+/// that scopes to it is read off the UI thread (it takes the Index's read lock).
+fn show_in_browse(s: &mut State) {
+    let st = &s.cleaner;
+    let (Some(engine), Some(handle), Some(table), Some(rows)) = (&s.engine, &st.handle, &st.table, &st.rows) else {
+        return;
+    };
+    let Some(id) = table.selected_ids().next() else { return };
+    let c = rows.get(id);
+    let (path, command) = (c.path.clone(), c.rule.is_command());
+    let (engine, handle) = (engine.clone(), handle.clone());
+    let spawned = rune::task::spawn("ve-cleaner-show", move || {
+        let at = if !command && !path.is_dir() {
+            path.parent()
+        } else {
+            Some(path.as_path())
+        };
+        let index = engine.shared.index.read();
+        let term = at
+            .and_then(|p| index.find_path(p))
+            .and_then(|id| ve_ui_model::scope::term(&index, id));
+        drop(index);
+        handle.update(move |s, _| match term {
+            Some(term) => {
+                let _ = crate::commands::run(s, ve_engine::ui::Command::Query(term));
+            }
+            None => s.cleaner.outcome = Some(("The Index has no folder to show it in.".to_owned(), false)),
+        });
+    });
+    if let Err(e) = spawned {
+        s.cleaner.outcome = Some((format!("Could not open Browse: {e}"), false));
     }
 }
 
@@ -630,7 +701,7 @@ fn dialog(st: &CleanerState, confirm: Confirm, window: (f32, f32), p: &Palette) 
                 col().w_full().gap(theme::INNER).child(body_text(words, p)).child(
                     col()
                         .w_full()
-                        .max_h(160.0)
+                        .max_h(COMMAND_MAX_H)
                         .padding(theme::INNER)
                         .radius(theme::RADIUS_CONTROL)
                         .fill(p.raised)
@@ -672,7 +743,10 @@ fn dialog(st: &CleanerState, confirm: Confirm, window: (f32, f32), p: &Palette) 
 fn clean_words(st: &CleanerState) -> String {
     let (n, bytes) = st.counts.plan;
     let commands = st.plan().filter(|c| c.rule.is_command()).count();
-    let mut what = format!("This permanently removes {}", counted((n - commands) as u64, "Cleanable"));
+    let mut what = format!(
+        "This permanently removes {}",
+        counted(n.saturating_sub(commands) as u64, "Cleanable")
+    );
     if commands > 0 {
         what.push_str(&format!(" and runs {}", counted(commands as u64, "command")));
     }
@@ -939,6 +1013,17 @@ mod tests {
         rt.update(move |s, tx| take(s, look, tx));
         let got = planned(&rt.state);
         assert_eq!(got, ["/tmp/build-4711"]);
+    }
+
+    #[test]
+    fn new_age_limits_start_the_plan_over() {
+        let mut s = scene();
+        s.cleaner.ticked.remove(&s.cleaner.look.own[0].key());
+        let mut look = (*s.cleaner.look).clone();
+        look.ages.build_days = 45;
+        let mut rt = runtime(s);
+        rt.update(move |s, tx| take(s, look, tx));
+        assert_eq!(planned(&rt.state), ["/home/me/src/engine/target", "/tmp/build-4711"]);
     }
 
     #[test]

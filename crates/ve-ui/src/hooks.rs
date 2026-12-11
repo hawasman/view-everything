@@ -13,5 +13,6 @@ pub fn setup(_: &mut State, waker: Waker) {
 
 /// At the start of every frame. Returns whether state changed.
 pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
+    crate::pages::cleaner::poll(s);
     table::poll(s, tx)
 }
