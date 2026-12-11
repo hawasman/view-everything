@@ -521,8 +521,9 @@ pub fn talker(table: &ve_engine::net::Connections) -> Option<Talker> {
 /// What is talking, from the Network Module's last hour: the busiest interface, how many
 /// connections were open in that hour, and the Program that moved the most bytes in it; where
 /// Traffic was not read, `talker`, the process holding the most open now, which the line
-/// inspects. Its severity is that interface's average throughput against [`REFERENCE_RATE`].
-pub fn talking_answer(net: &ve_engine::net::Summary, talker: Option<Talker>) -> Answer {
+/// inspects; then `spike`, the latest spike of the last 24 hours. Its severity is that
+/// interface's average throughput against [`REFERENCE_RATE`].
+pub fn talking_answer(net: &ve_engine::net::Summary, talker: Option<Talker>, spike: Option<&ve_engine::net::Spike>) -> Answer {
     if net.seconds == 0 {
         return Answer {
             question: Question::Talking,
@@ -571,12 +572,42 @@ pub fn talking_answer(net: &ve_engine::net::Summary, talker: Option<Talker>) -> 
     } else {
         None
     };
+    if let Some(line) = spike.and_then(spike_line) {
+        text.push_str(" · ");
+        text.push_str(&line);
+    }
     Answer {
         question: Question::Talking,
         severity: Some(severity),
         text,
         inspect: inspect.map(crate::inspected::Inspected::Process),
     }
+}
+
+/// A spike as the Overview says it: "14:02–14:09: Steam received 3.1 GB from
+/// cdn.steamstatic.com", in local time, the top Program by its Owner (else its executable's
+/// name), the direction it moved the most in, and its top Destination by name (else address).
+pub fn spike_line(spike: &ve_engine::net::Spike) -> Option<String> {
+    use chrono::{Local, TimeZone as _};
+    let top = spike.top.as_ref()?;
+    let clock = |t: i64| Local.timestamp_opt(t, 0).earliest().map(|t| t.format("%H:%M").to_string());
+    // A spike's last second is the end of its last minute: it says the minute after.
+    let (from, to) = (clock(spike.from)?, clock(spike.to + 1)?);
+    let program = top.owner.as_deref().unwrap_or(top.name());
+    let (verb, bytes, preposition) = if top.received >= top.sent {
+        ("received", top.received, "from")
+    } else {
+        ("sent", top.sent, "to")
+    };
+    let mut line = format!("{from}–{to}: {program} {verb} {}", crate::format::size(bytes));
+    if let Some(d) = spike.destination() {
+        let name = spike
+            .destination_name
+            .as_deref()
+            .map_or_else(|| d.address.to_string(), str::to_owned);
+        line.push_str(&format!(" {preposition} {name}"));
+    }
+    Some(line)
 }
 
 /// Orders `answers` by [`RANKING_RULE`]: the most severe first, the unknown last, a tie in
@@ -872,7 +903,7 @@ mod tests {
             // Memory nearly full outweighs a disk 87% full.
             slowing_answer(&perf(3600, Some(0.3), Some(0.95), Some(("firefox", 0.12)))),
             // 2 MB/s on average: a sixth of 100 Mbit/s.
-            talking_answer(&net(100, 200_000_000), None),
+            talking_answer(&net(100, 200_000_000), None, None),
         ];
         rank(&mut answers);
         assert_eq!(order(&answers), [Question::Slowing, Question::Disk, Question::Talking]);
@@ -928,6 +959,7 @@ mod tests {
                     name: "firefox".into(),
                     connections: 12,
                 }),
+                None,
             ),
         ];
         rank(&mut answers);
@@ -967,7 +999,7 @@ mod tests {
             name: "firefox".into(),
             connections: 12,
         };
-        let answer = talking_answer(&hour, Some(holder.clone()));
+        let answer = talking_answer(&hour, Some(holder.clone()), None);
         assert!(answer.text.ends_with("· /usr/bin/rsync moved the most, 3.00 MB"), "{}", answer.text);
         assert_eq!(answer.inspect, None, "a Program is no Process to inspect");
 
@@ -977,9 +1009,48 @@ mod tests {
             other: Default::default(),
         });
         assert!(
-            talking_answer(&hour, Some(holder))
+            talking_answer(&hour, Some(holder), None)
                 .text
                 .ends_with("· firefox holds the most open, 12")
+        );
+    }
+
+    #[test]
+    fn the_talking_answer_ends_with_the_latest_spike() {
+        use chrono::{Local, TimeZone as _};
+        use ve_engine::net::{Bytes, DestinationTraffic, ProgramTraffic, Spike};
+        let from = Local.with_ymd_and_hms(2026, 3, 2, 14, 2, 0).unwrap().timestamp();
+        let mut spike = Spike {
+            from,
+            to: from + 7 * 60 - 1,
+            moved: Bytes::default(),
+            top: Some(ProgramTraffic {
+                program: "/opt/steam/steamwebhelper".into(),
+                owner: Some("Steam".into()),
+                received: 3_300_000_000,
+                sent: 1_000,
+                destinations: vec![DestinationTraffic {
+                    address: "203.0.113.5".parse().unwrap(),
+                    received: 3_000_000_000,
+                    sent: 0,
+                }],
+            }),
+            destination_name: Some("cdn.steamstatic.com".into()),
+        };
+        let answer = talking_answer(&net(10, 1_000), None, Some(&spike));
+        assert!(
+            answer
+                .text
+                .ends_with(" · 14:02–14:09: Steam received 3.07 GB from cdn.steamstatic.com"),
+            "{}",
+            answer.text
+        );
+        // Unnamed, the Destination is its address; a Program without an Owner, its executable.
+        spike.destination_name = None;
+        spike.top.as_mut().unwrap().owner = None;
+        assert_eq!(
+            spike_line(&spike).unwrap(),
+            "14:02–14:09: steamwebhelper received 3.07 GB from 203.0.113.5"
         );
     }
 
@@ -1030,7 +1101,7 @@ mod tests {
             disk_answer(None, None, None),
             slowing_answer(&perf(0, None, None, None)),
             // Recorded, but nothing moved: known to be calm, not unknown.
-            talking_answer(&net(60, 0), None),
+            talking_answer(&net(60, 0), None, None),
         ];
         rank(&mut answers);
         // The unknown keep their own order behind the known.
@@ -1041,11 +1112,11 @@ mod tests {
         assert_eq!((answers[2].severity, answers[2].text.as_str()), (None, NOT_RECORDED));
         let mut unread = net(0, 0);
         unread.connections = Some(3);
-        assert_eq!(talking_answer(&unread, None).text, NOT_RECORDED);
+        assert_eq!(talking_answer(&unread, None, None).text, NOT_RECORDED);
         // A direction never read is not shown as a total.
         let mut half = net(60, 6_000_000);
         half.interfaces[0].sent = None;
-        let half = talking_answer(&half, None);
+        let half = talking_answer(&half, None, None);
         assert_eq!(
             half.text,
             "wlan0 the busiest interface in the last hour; what it moved — · connections not recorded"

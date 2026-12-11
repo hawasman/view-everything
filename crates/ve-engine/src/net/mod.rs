@@ -20,11 +20,13 @@
 mod diag;
 pub mod helper;
 mod linux;
+pub mod marks;
 pub mod names;
 pub mod requested;
 pub mod traffic;
 
 pub(crate) use linux::{interface_counters, sockets};
+pub use marks::New;
 pub use traffic::{Bytes, DestinationTraffic, Flow, Owners, ProgramTraffic, SpanTraffic, TcpBytes, Traffic};
 pub(crate) use traffic::{TcpCounters, keep_traffic, roll_up};
 
@@ -172,6 +174,31 @@ pub struct Net {
     pub(crate) monitor: Mutex<Option<requested::Monitor>>,
     /// The rollups last read for [`Net::traffic`].
     minutes: Mutex<Option<MinuteCache>>,
+    /// The rollups folded for the marks ([`Net::spikes`], [`Net::new_marks`]).
+    marks: Mutex<marks::Marks>,
+}
+
+/// A spike (see [`marks`]): a run of minutes that moved more than the week's 99th percentile
+/// and at least 10 MB, with the Program that moved the most in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spike {
+    /// The first minute's start (Unix seconds).
+    pub from: i64,
+    /// The last minute's last second.
+    pub to: i64,
+    /// What every Program moved in it.
+    pub moved: Bytes,
+    /// The Program that moved the most in it, with its Destinations, the most first.
+    pub top: Option<ProgramTraffic>,
+    /// The name of the top Program's top Destination, where it has one.
+    pub destination_name: Option<Arc<str>>,
+}
+
+impl Spike {
+    /// The Destination the top Program moved the most with.
+    pub fn destination(&self) -> Option<&DestinationTraffic> {
+        self.top.as_ref()?.destinations.first()
+    }
 }
 
 /// The rollups read for one Span's whole minutes, and how many had been written then.
@@ -194,6 +221,7 @@ impl Net {
         Net {
             store: perf.store(),
             owners,
+            marks: Mutex::default(),
             owners_seen: Mutex::new(HashMap::new()),
             names: names::Names::reverse_dns(),
             requested: Arc::default(),
@@ -322,6 +350,54 @@ impl Net {
             programs: traffic::programs(flows, |exe| self.owner(exe)),
             other,
         })
+    }
+
+    /// The spikes (see [`marks`]) whose minutes start from `from` to `to` (inclusive), oldest
+    /// first, each with the Program that moved the most in it and its top Destination's name.
+    /// Read from the per-minute rollups, so a minute counts once it is rolled up.
+    pub fn spikes(&self, from: i64, to: i64) -> Vec<Spike> {
+        let runs = self.folded_marks(to).spikes(from, to);
+        runs.into_iter()
+            .map(|run| {
+                let minutes = self.store.minutes(run.from, run.to);
+                let flows = minutes.iter().filter_map(|m| m.flows.as_ref()).flatten();
+                let top = traffic::programs(flows, |exe| self.owner(exe)).into_iter().next();
+                let mut spike = Spike {
+                    from: run.from,
+                    to: run.to,
+                    moved: run.moved,
+                    top,
+                    destination_name: None,
+                };
+                spike.destination_name = spike.destination().and_then(|d| self.destination_name_at(d.address, run.from));
+                spike
+            })
+            .collect()
+    }
+
+    /// The newest spike of the 24 hours up to `now`.
+    pub fn latest_spike(&self, now: i64) -> Option<Spike> {
+        self.spikes(now - 86_400 + 1, now).pop()
+    }
+
+    /// The new Programs and new Destinations (see [`marks`]) of the minutes starting from
+    /// `from` to `to` (inclusive), oldest first.
+    pub fn new_marks(&self, from: i64, to: i64) -> Vec<New> {
+        self.folded_marks(to).new_marks(from, to)
+    }
+
+    /// The marks with every rollup of the 30 days up to `now` folded in: the first call reads
+    /// them all, later ones only those written since.
+    fn folded_marks(&self, now: i64) -> parking_lot::MutexGuard<'_, marks::Marks> {
+        let mut marks = self.marks.lock();
+        let first = marks.through().map_or(now - perf::MINUTES_SPAN, |t| t + 60);
+        let last = now.div_euclid(60) * 60;
+        if first <= last {
+            for minute in self.store.minutes(first, last) {
+                marks.fold(&minute);
+            }
+        }
+        marks
     }
 
     /// `traffic`'s Flows per Program, each with its Owner and Destinations, the most first.
