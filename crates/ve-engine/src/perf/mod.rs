@@ -1,7 +1,7 @@
 //! The Performance recorder (#37): once a second it reads the system's counters through a
 //! [`Backend`], turns two readings into a [`Sample`] and keeps the last hour of them on a
 //! [`Timeline`]. Every two seconds it also reads the process table (#50), the open network
-//! connections (#52) and the TCP traffic per Process (#71) from them. Readings a backend
+//! connections (#52) and the Traffic per Program and Destination (#71, #128) from them. Readings a backend
 //! cannot take are [`Reading::Unsupported`], never zero.
 //! Recording runs only while a client asks for it (the window is open, or keep-in-tray is on);
 //! the seconds it did not run are gaps.
@@ -22,7 +22,7 @@ use crate::net::{Connections, Interface, InterfaceCounters, Socket, TcpCounters,
 use crate::timeline::{Moment, Timeline};
 use parking_lot::{Condvar, Mutex};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -206,7 +206,7 @@ pub struct Sample {
     /// The open connections as of this second (read every two seconds), the top
     /// [`net::RETAINED`](crate::net::RETAINED).
     pub connections: Reading<Arc<Connections>>,
-    /// The TCP traffic per Process as of this second (read with the connections), the top
+    /// The Traffic per Program and Destination as of this second (read with the connections), the top
     /// [`net::RETAINED`](crate::net::RETAINED) that moved bytes.
     pub traffic: Reading<Arc<Traffic>>,
 }
@@ -331,7 +331,7 @@ struct Reader {
     /// whole of them: the next reading reuses either when nothing changed.
     connections: Reading<Arc<Connections>>,
     live_connections: Option<Arc<Connections>>,
-    /// The kept part of the newest traffic per Process, which the seconds until the next show,
+    /// The kept part of the newest Traffic, which the seconds until the next show,
     /// and the TCP counters it was counted to, which the next counts from.
     traffic: Reading<Arc<Traffic>>,
     tcp: Option<TcpCounters>,
@@ -362,7 +362,7 @@ struct State {
     live_processes: Option<Arc<Processes>>,
     /// The newest connections, every one of them.
     live_connections: Option<Arc<Connections>>,
-    /// The newest traffic per Process, every Process of it.
+    /// The newest Traffic, every Flow of it.
     live_traffic: Option<Arc<Traffic>>,
     recording: bool,
     stopping: bool,
@@ -380,6 +380,8 @@ pub(crate) struct Store {
     wake: Condvar,
     /// The Timeline on disk, once [`Perf::open_disk`] gave it a folder.
     disk: Mutex<Option<disk::Folder>>,
+    /// How many rollups were written, for readers that keep what they read.
+    minutes_written: AtomicU64,
     repaint: Repaint,
 }
 
@@ -415,6 +417,7 @@ impl Perf {
                 process_io: AtomicBool::new(false),
                 wake: Condvar::new(),
                 disk: Mutex::new(None),
+                minutes_written: AtomicU64::new(0),
                 repaint,
             }),
         }
@@ -489,9 +492,7 @@ impl Perf {
     /// The per-minute rollups on disk from `from` to `to` (inclusive, by minute start), oldest
     /// first; none without a folder.
     pub fn minutes(&self, from: i64, to: i64) -> Vec<Minute> {
-        // Read outside the lock, so a long range never holds up the recorder.
-        let dir = self.inner.disk.lock().as_ref().map(|d| d.dir().to_path_buf());
-        dir.map_or_else(Vec::new, |dir| disk::minutes(&dir, from, to))
+        self.inner.minutes(from, to)
     }
 
     /// The newest sample, if any second of the last hour was recorded.
@@ -688,6 +689,7 @@ impl Store {
             Some(p) if minute < p => {
                 if let Some(rollup) = disk::roll_up(minute, &last_seconds) {
                     disk.write_minute(&rollup);
+                    self.minutes_written.fetch_add(1, Ordering::Relaxed);
                 }
             }
             // The same minute: its rollup takes the loaded seconds from the Timeline.
@@ -705,6 +707,19 @@ impl Store {
     pub(crate) fn timeline_live<R>(&self, f: impl FnOnce(&Timeline<Sample>, Option<&Arc<Connections>>, Option<&Arc<Traffic>>) -> R) -> R {
         let state = self.state.lock();
         f(&state.timeline, state.live_connections.as_ref(), state.live_traffic.as_ref())
+    }
+
+    /// The per-minute rollups on disk from `from` to `to` (inclusive, by minute start), oldest
+    /// first; none without a folder. Read outside the lock, so a long range never holds up the
+    /// recorder.
+    pub(crate) fn minutes(&self, from: i64, to: i64) -> Vec<Minute> {
+        let dir = self.disk.lock().as_ref().map(|d| d.dir().to_path_buf());
+        dir.map_or_else(Vec::new, |dir| disk::minutes(&dir, from, to))
+    }
+
+    /// How many rollups this run wrote: a reader of [`Store::minutes`] reads again once it moved.
+    pub(crate) fn minutes_written(&self) -> u64 {
+        self.minutes_written.load(Ordering::Relaxed)
     }
 
     /// `from` to `to` (inclusive) cut into `buckets` equal slices, each with the highest
@@ -778,6 +793,7 @@ impl Store {
                 disk.flush();
                 if let Some(rollup) = disk::roll_up(minute, &samples) {
                     disk.write_minute(&rollup);
+                    self.minutes_written.fetch_add(1, Ordering::Relaxed);
                 }
             }
             if let Some(sample) = &sample {
@@ -793,7 +809,7 @@ impl Store {
         }
     }
 
-    /// Reads the process table, the connections and the traffic per Process when they are due
+    /// Reads the process table, the connections and the Traffic when they are due
     /// (none yet, or the last are two seconds old), keeps their top parts in `reader` for the
     /// samples and returns the full tables for the live view: a table is `None` when there is
     /// none (it cannot be read, or this process reading only primes the next). `None` when no
@@ -837,7 +853,7 @@ impl Store {
     }
 }
 
-/// Reads the connections and the TCP traffic per Process at second `now`, each holder found in
+/// Reads the connections and the Traffic at second `now`, each holder found in
 /// the process table `table` read with them; keeps their top parts in `reader` and returns
 /// them all, each `None` when it cannot be read (traffic also at a run's first reading).
 fn read_connections(
@@ -853,7 +869,7 @@ fn read_connections(
         return (None, None);
     };
     let prev_tcp = reader.tcp.take().filter(|p| now - p.time <= MAX_STEP);
-    let (traffic, tcp) = crate::net::traffic(now, &sockets, table, prev_tcp.as_ref());
+    let (traffic, tcp) = crate::net::traffic::traffic(now, &sockets, table, prev_tcp.as_ref());
     reader.tcp = tcp;
     let live_traffic = match traffic {
         Reading::Value(traffic) => {

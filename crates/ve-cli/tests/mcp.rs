@@ -243,6 +243,7 @@ impl Backend for Machine {
                     received: self.step * u64::from(pid) * 100,
                     sent: self.step * u64::from(pid) * 10,
                 }),
+                program: None,
             })
             .collect();
         sockets.push(Socket {
@@ -253,6 +254,7 @@ impl Backend for Machine {
             holder: SocketHolder::Unknown,
             inode: 0,
             bytes: None,
+            program: None,
         });
         Reading::Value(sockets)
     }
@@ -600,20 +602,22 @@ fn network_is_refused_until_approved_then_answered_from_the_recorder() {
     let gap = mcp.call("network.connections", json!({ "at": t0 - 100 }));
     assert_eq!(refusal(&gap)["reason"], "no_sample");
 
-    // TCP traffic per Process: Live per second, the most first; over a stretch, in bytes.
+    // Traffic per Program (here the process name: no executable was read): Live per second,
+    // the most first; over a stretch, in bytes.
     let live = mcp.call("network.traffic", json!({ "limit": 2 }));
     let live = answer(&live).clone();
     assert_eq!((live["total"].as_u64(), live["next_cursor"].as_str()), (Some(249), Some("2")));
     let top = &live["rows"][0];
-    assert_eq!((&top["pid"], &top["process"]), (&json!(249), &json!("proc-249")));
+    assert_eq!((&top["program"], &top["owner"]), (&json!("proc-249"), &Value::Null));
+    assert_eq!(top["destinations"][0]["address"], "93.184.216.34");
     let per_second = top["received_per_second"].as_u64().unwrap();
     assert!(per_second > 0, "{top}");
     assert_eq!(per_second, 10 * top["sent_per_second"].as_u64().unwrap());
-    assert_eq!(live["rows"][1]["pid"], 248);
+    assert_eq!(live["rows"][1]["program"], "proc-248");
     let stretch = mcp.call("network.traffic", json!({ "from": t0, "to": t0 + 3 }));
     let stretch = answer(&stretch).clone();
     let top = &stretch["rows"][0];
-    assert_eq!((&top["pid"], stretch["from"].as_i64()), (&json!(249), Some(t0)));
+    assert_eq!((&top["program"], stretch["from"].as_i64()), (&json!("proc-249"), Some(t0)));
     assert_eq!(top["received"].as_u64().unwrap(), 10 * top["sent"].as_u64().unwrap());
     assert!(top["sent"].as_u64().unwrap() > 0, "{top}");
     let both = mcp.call("network.traffic", json!({ "at": t0 + 3, "from": t0 }));
