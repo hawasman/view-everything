@@ -45,9 +45,17 @@ wait for a drawable (vsync) or for present.
   once at start (about 0.9 s) and never again: a sort changes no key, and the rows in view
   rebuild with what now sits at their positions.
 - Each row is a `memo` on (id, selected, cursor), so a selection change rebuilds only the rows it
-  changes.
+  changes; its name and size sit in a `memo` of their own on the id, so a selection or cursor
+  change keeps them shaped.
+- A frame builds at most 16 rows' text (`FULL_ROWS_PER_FRAME`). Rows past that are placeholders
+  (height, selection, cursor, no text) and `poll` has them built in full on the next frames, so a
+  frame that brings in a whole viewport (a jump, Page Down, a finished sort) spreads it over three
+  frames of about 2 to 4 ms instead of one of 6.5 to 9 ms (#138). Rune costs about 0.12 to 0.2 ms
+  per mounted row with text at an idle clock; this works around that in the app.
 - `virtual_overscan(0.0, 0.0)`: no rows mounted beyond the viewport. With Rune's default (two
-  viewports either side) a jump or a sort builds five viewports of rows in one frame.
+  viewports either side) a jump or a sort builds five viewports of rows in one frame; one viewport
+  of overscan (#138) made Page Down worse (12 ms), since the rows beyond the viewport cost the
+  same work, only earlier.
 - Sort runs on a thread of its own, in a rayon pool of a quarter of the cores at nice 19, then
   hands the new order (and its inverse) to the window through `poll`. The old order is freed on
   another thread.
