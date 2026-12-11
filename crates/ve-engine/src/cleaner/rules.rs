@@ -276,13 +276,67 @@ impl Cleanable {
         }
     }
 
+    /// When this was last used: the newest modification time of any file in its project (the
+    /// folder its markers sit in), as the Index reports it, in nanoseconds since the Unix epoch;
+    /// 0 when it holds no file. Access times are not used: most mounts keep them lazily
+    /// (`relatime`, `noatime`), and reading a folder through the app would bump them.
+    pub fn last_used(&self) -> i64 {
+        self.newest
+    }
+
+    /// Whether it was used within the last [`RECENT_DAYS`] as of `now_ns`.
+    pub fn recently_used(&self, now_ns: i64) -> bool {
+        self.newest > 0 && now_ns.saturating_sub(self.newest) <= RECENT_DAYS as i64 * NANOS_PER_DAY
+    }
+
     /// Whether the Cleanup Plan starts with this ticked: not for caches, not where the rule says
-    /// never, and only when nothing in the project changed within the age limit of its group.
+    /// never, never when used within the last [`RECENT_DAYS`], and only when nothing in the
+    /// project changed within the age limit of its group.
     pub fn pre_ticked(&self, now_ns: i64, temp_days: u64, build_days: u64) -> bool {
         // No file at all (an unknown age) is not "old".
-        self.age_limit(temp_days, build_days)
-            .is_some_and(|days| self.newest > 0 && now_ns.saturating_sub(self.newest) > (days as i64).saturating_mul(NANOS_PER_DAY))
+        !self.recently_used(now_ns)
+            && self
+                .age_limit(temp_days, build_days)
+                .is_some_and(|days| self.newest > 0 && now_ns.saturating_sub(self.newest) > (days as i64).saturating_mul(NANOS_PER_DAY))
     }
+
+    /// Whether `query` matches this, taken as one file named by its full path (so text finds a
+    /// project's folder too), with its On-disk Size (`size:`) and its
+    /// [`last_used`](Self::last_used) as the modification time (`since:`, `dm:`).
+    pub fn matches(&self, query: &Query) -> bool {
+        let path = self.path.to_string_lossy().replace('\\', "/");
+        query.matches(&Candidate {
+            name: &path,
+            path: Some(&path),
+            logical: self.on_disk,
+            modified: self.newest,
+            ..Candidate::default()
+        })
+    }
+}
+
+/// Nothing used within this many days is pre-ticked, and it carries a "recently used" mark.
+pub const RECENT_DAYS: u64 = 7;
+
+/// What Clean (or, with `admin`, the admin step) does with one Cleanable of its plan, line by
+/// line, as the expanded Cleanup Plan row and the confirmation show it. [`clean`] and
+/// [`admin_clean`] do exactly this.
+pub fn steps(planned: &(Arc<Rule>, PathBuf, Option<u64>), admin: bool) -> Vec<String> {
+    let (rule, path, min_age_days) = planned;
+    let mut out = vec![if admin {
+        format!("Removes {} with admin rights", path.display())
+    } else if rule.is_command() {
+        format!("Runs {} in {}", rule.argv_text(), path.display())
+    } else {
+        format!("Removes {} permanently", path.display())
+    }];
+    if let Some(days) = min_age_days {
+        out.push(format!(
+            "Skipped if anything in its project changed in the last {}",
+            if *days == 1 { "day".to_owned() } else { format!("{days} days") }
+        ));
+    }
+    out
 }
 
 fn newest_file(index: &Index, id: EntryId) -> i64 {
@@ -1103,7 +1157,9 @@ mod tests {
         let get = |id| found.iter().find(|c| c.path == index.path(id)).unwrap();
         assert!(get(old).pre_ticked(now, 7, 30));
         assert!(!get(fresh).pre_ticked(now, 7, 30));
-        assert!(!get(fresh).pre_ticked(now, 1, 30) && get(fresh).pre_ticked(now + 2 * day, 1, 30));
+        // A 1-day limit ticks it only once it is past the 7 days of "recently used" too.
+        assert!(!get(fresh).pre_ticked(now, 1, 30) && !get(fresh).pre_ticked(now + 2 * day, 1, 30));
+        assert!(get(fresh).pre_ticked(now + 7 * day, 1, 30));
         // Build artefacts follow the other limit; node_modules and caches never tick.
         let c = |name: &str, newest| Cleanable {
             rule: rule(name),

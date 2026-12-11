@@ -11,7 +11,8 @@ The Cleaner lists what can be regenerated or discarded, with each item's On-disk
 | Build Artefacts | Rust `target/`, Next.js `.next`, `node_modules`, other tool output | when nothing in the project changed for 30 days (`node_modules` never) |
 | Admin only | items you don't own, or that hold something you don't own (`/var/cache/pacman`, items under `C:\Windows`) | never |
 
-- Both age limits are in Settings.
+- Both age limits are in Settings. Whatever they are, nothing used in the last 7 days is pre-ticked; it carries a "recently used" mark.
+- **Last used** is when a file in the item's project last changed, as the Index has it (access times are not used: most systems update them lazily or not at all).
 - A build artefact counts only when a project marker is found, such as a sibling `Cargo.toml` or `package.json`.
 - Remotes, Offline Volumes and read-only mounts are never offered.
 
