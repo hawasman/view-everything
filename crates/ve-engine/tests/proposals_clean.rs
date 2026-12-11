@@ -282,7 +282,7 @@ fn applying_rechecks_each_row_and_runs_the_clean_task_on_the_rest() {
     let named: Vec<(&str, &Path)> = all.iter().map(|p| (RULE, p.as_path())).collect();
     let id = propose(&engine, &claude, &named, T0).unwrap()["id"].as_u64().unwrap();
 
-    // Since proposed: one grew, one left the Index, one left the disk only.
+    // Since proposed: one grew, one left the Index.
     {
         let mut index = engine.shared.index.write();
         let app = index.find_path(&changed.join("debug").join("app")).unwrap();
@@ -296,9 +296,10 @@ fn applying_rechecks_each_row_and_runs_the_clean_task_on_the_rest() {
     }
     // No look_again: checking waits for the Cleaner to look at these changes itself, so the
     // grown Cleanable is never cleaned on an earlier look's size.
-    fs::remove_dir_all(&deleted).unwrap();
-
     let check = engine.proposals().check(id, T0 + 10).unwrap();
+    // One leaves the disk after the check: applying finds it gone, whether Live updates (FSEvents,
+    // ReadDirectoryChangesW) took it out of the Index meanwhile or the Clean Task finds it missing.
+    fs::remove_dir_all(&deleted).unwrap();
     assert_eq!(
         check.dropped,
         [

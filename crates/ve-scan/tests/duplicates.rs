@@ -173,11 +173,16 @@ fn among_many_unique_sizes_only_shared_sizes_are_compared() {
 
     let index = scanned(tmp.path());
     let (groups, stats) = run(&index, &mut HashCache::default());
+    // Relative paths with `/` between their parts on every platform.
     let names = |files: &[ve_core::EntryId]| -> Vec<String> {
         let index = index.read();
         let mut names: Vec<String> = files
             .iter()
-            .map(|&id| index.path(id).strip_prefix(tmp.path()).unwrap().display().to_string())
+            .map(|&id| {
+                let path = index.path(id);
+                let parts: Vec<_> = path.strip_prefix(tmp.path()).unwrap().iter().map(|p| p.to_string_lossy()).collect();
+                parts.join("/")
+            })
             .collect();
         names.sort();
         names
