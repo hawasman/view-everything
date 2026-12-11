@@ -20,6 +20,7 @@ use ve_engine::format::{count, size};
 use ve_engine::ui::{Page, Selection};
 
 use super::{PageDef, RailGroup};
+use crate::commands;
 use crate::controls;
 use crate::state::State;
 use crate::table::{self, Column, Rows, Sort, Table};
@@ -130,6 +131,9 @@ impl AppsState {
 type Fetched = (Arc<Vec<App>>, Vec<StartupItem>);
 static FETCHED: Mutex<Option<Fetched>> = Mutex::new(None);
 static WAKER: OnceLock<Waker> = OnceLock::new();
+/// Show in Browse's answer: the program's largest Owner root as an Entry, resolved off the UI
+/// thread (it reads the Index).
+static SHOWN: Mutex<Option<Result<(Page, Selection), String>>> = Mutex::new(None);
 
 /// `AppSpec::setup` (through `hooks`): the waker the fetch calls.
 pub fn setup(waker: Waker) {
@@ -142,9 +146,16 @@ pub fn poll(s: &mut State) -> bool {
     let Some(engine) = s.engine.clone() else {
         return false;
     };
+    let mut changed = false;
+    if let Some(shown) = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        match shown {
+            Ok((page, selection)) => commands::show(s, page, selection),
+            Err(e) => eprintln!("Show in Browse: {e}"),
+        }
+        changed = true;
+    }
     let wanted = s.page == Page::Apps || !s.apps.has_any();
     let me = &mut s.apps;
-    let mut changed = false;
     if let Some((apps, startup)) = FETCHED.lock().unwrap_or_else(|e| e.into_inner()).take() {
         me.fetching = false;
         me.show(apps, startup);
@@ -165,6 +176,28 @@ pub fn poll(s: &mut State) -> bool {
         }
     }
     changed
+}
+
+/// The program the Inspector shows, if any.
+fn inspected(s: &State) -> Option<&App> {
+    let sel = s.selection.as_ref().filter(|x| x.kind == "App")?;
+    s.apps.apps.iter().find(|a| a.key() == sel.id)
+}
+
+/// Show in Browse: Browse with the program's largest Owner root in the Inspector, as rc.1.
+fn show_in_browse(s: &mut State) {
+    let (Some(engine), Some(root)) = (s.engine.clone(), inspected(s).and_then(|a| a.roots.first()).map(|r| r.0.clone())) else {
+        return;
+    };
+    let moment = s.moment;
+    let resolve = move || {
+        let shown = commands::resolve(&engine, ve_engine::ui::Target::Entry(root), moment);
+        *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(shown);
+        if let Some(wake) = WAKER.get() {
+            wake();
+        }
+    };
+    let _ = thread::Builder::new().name("ve-apps-show".into()).spawn(resolve);
 }
 
 /// An install date in local time; "—" when the source gives none.
@@ -334,7 +367,7 @@ fn facts(s: &State) -> Vec<(String, String)> {
             let program = &app.program;
             let mut facts = vec![
                 fact("Kind", program.kind.name().to_owned()),
-                fact("Source", program.source.to_owned()),
+                fact("Source", format!("{} · {}", program.source, program.id)),
                 fact("Version", program.version.clone().unwrap_or_else(|| UNKNOWN.to_owned())),
                 fact("Installed", installed(program.installed)),
                 fact("On disk", on_disk(app.size)),
@@ -405,7 +438,24 @@ fn view(s: &State, _: &mut Cx<State>, p: &Palette) -> El {
     if me.has_any() {
         head = head.child(caption(&summary(me), p).key("apps/facts"));
     }
-    let page = col().key("page/apps").w_full().grow(1.0).min_h(0.0).gap(theme::GAP).child(head);
+    let mut top = row()
+        .key("apps/top")
+        .w_full()
+        .gap(theme::GAP)
+        .items_start()
+        .child(head.grow(1.0).min_w(0.0));
+    if let Some(app) = inspected(s) {
+        // rc.1's Inspector action, here beside the title until the Inspector takes actions.
+        top = top.child(widgets::button(
+            "apps/show-in-browse",
+            "Show in Browse",
+            widgets::Kind::Secondary,
+            app.roots.is_empty(),
+            p,
+            |s: &mut State, _: &mut Tx| show_in_browse(s),
+        ));
+    }
+    let page = col().key("page/apps").w_full().grow(1.0).min_h(0.0).gap(theme::GAP).child(top);
     if !me.has_any() {
         let why = if me.loaded {
             "No installed programs or startup items found"
@@ -596,6 +646,8 @@ mod tests {
             let facts = facts(&rt.state);
             assert!(facts.iter().any(|(l, v)| l == "Kind" && v == "Game"), "{facts:?}");
             assert!(facts.iter().any(|(l, _)| l.starts_with("Owner root")), "{facts:?}");
+            rt.frame(2.2);
+            assert!(rt.a11y_json().contains("Show in Browse"), "rc.1's Inspector action");
         }
     }
 
