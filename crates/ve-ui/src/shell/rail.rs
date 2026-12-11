@@ -46,11 +46,7 @@ pub fn view(s: &State, p: &Palette) -> El {
     }
     rail = rail.child(el().grow(1.0));
     for def in pages::PAGES.iter().filter(|d| d.foot && (d.shown)(s)) {
-        rail = rail.child(if def.page == Page::Work {
-            work_block(s, p)
-        } else {
-            nav(def, s, p)
-        });
+        rail = rail.child(if def.page == Page::Work { work_block(s, p) } else { nav(def, s, p) });
     }
     rail
 }
