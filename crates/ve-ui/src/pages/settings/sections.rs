@@ -1,13 +1,16 @@
 //! The sections after Locations: Theme, Cleaner, Duplicates, Live updates, Background, Launcher
 //! and Updates.
 
-use rune::{El, Tx, col, el, row, text};
+use rune::{El, Key, KeyEvent, Tx, col, el, row, text};
 use ve_core::{Query, QueryContext};
 use ve_engine::permissions::Kind as Permission;
+use ve_engine::ui::Page;
+use ve_ui_model::hotkey::Keys;
 use ve_ui_model::settings::{ThemeChoice, default_duplicate_exclusions};
 
 use super::{EXCLUSIONS_DEBOUNCE, Menu, SettingsPage, commit, save, section, select, set_permission};
 use crate::controls;
+use crate::launcher::{Refusal, ShortcutStatus};
 use crate::state::State;
 use crate::theme::{self, Palette};
 use crate::widgets::{self, Kind};
@@ -274,17 +277,20 @@ pub fn launcher(page: &SettingsPage, p: &Palette) -> El {
     )
     .on_submit(|s: &mut State, tx: &mut Tx| apply_shortcut(s, true, tx))
     .on_focus_change(|s: &mut State, focused: bool, tx: &mut Tx| {
-        if !focused {
+        let page = &mut s.settings;
+        if focused {
+            page.capturing = Some(page.shortcut.text.clone());
+        } else if page.capturing.take().is_some() {
             apply_shortcut(s, false, tx);
         }
     });
-    let line = match &page.shortcut_error {
-        Some(error) => wrapped("settings/shortcut/status", error, p.negative),
-        None => wrapped(
-            "settings/shortcut/status",
-            &launcher_status(&page.settings.launcher_shortcut),
-            p.muted,
-        ),
+    let line = match (&page.shortcut_error, &page.capturing) {
+        (Some(error), _) => wrapped("settings/shortcut/status", error, p.negative),
+        (None, Some(_)) => wrapped("settings/shortcut/status", "Press the new shortcut; Esc keeps the old one", p.muted),
+        (None, None) => {
+            let (words, color) = launcher_status(&page.shortcut_status, p);
+            wrapped("settings/shortcut/status", &words, color)
+        }
     };
     let card = col()
         .w_full()
@@ -292,7 +298,7 @@ pub fn launcher(page: &SettingsPage, p: &Palette) -> El {
         .child(text("Shortcut").font(theme::BODY_STRONG).color(p.text))
         .child(wrapped(
             "settings/shortcut/about",
-            "Modifiers and one key, e.g. Alt+Space or Ctrl+Shift+K. Enter applies it.",
+            "Click the field and press the keys: modifiers and one key, e.g. Alt+Space or Ctrl+Shift+K. Esc keeps the old one.",
             p.muted,
         ))
         .child(row().w(SHORTCUT_W).child(controls::field_box(field, p)))
@@ -306,16 +312,95 @@ pub fn launcher(page: &SettingsPage, p: &Palette) -> El {
     )
 }
 
-/// Keeps the typed shortcut once it names one; otherwise says why not. Unchanged text does
-/// nothing unless Enter asks again.
+/// While the shortcut field has the keyboard, a key press is the new shortcut: it applies at
+/// once. Esc puts the old one back; Tab and plain Enter keep their usual meaning. Runs before
+/// the window's own keys (`keys::capture`), so Esc or Ctrl+1 is not the window's here.
+pub fn capture_shortcut(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let page = &mut s.settings;
+    if s.page != Page::Settings || page.capturing.is_none() || !page.shortcut.focused {
+        return false;
+    }
+    let plain = !(event.mods.ctrl || event.mods.cmd || event.mods.alt || event.mods.shift || event.mods.logo);
+    match &event.key {
+        Key::Escape => {
+            let old = page.capturing.take().unwrap_or_default();
+            page.shortcut.replace_text(old);
+            page.shortcut.focused = false;
+            page.shortcut_error = None;
+            true
+        }
+        Key::Tab | Key::Enter if plain => false,
+        _ => {
+            let Some(pressed) = pressed(event) else {
+                page.shortcut_error = Some("Press modifiers and one key: a letter, digit, F1–F24, Space, Enter or Tab".to_owned());
+                return true;
+            };
+            match Keys::parse(&pressed) {
+                Ok(keys) => {
+                    page.shortcut.replace_text(keys.to_string());
+                    page.capturing = None;
+                    page.shortcut.focused = false;
+                    apply_shortcut(s, true, tx);
+                }
+                Err(e) => page.shortcut_error = Some(e),
+            }
+            true
+        }
+    }
+}
+
+/// A key press as shortcut text (`Ctrl+Alt+K`), or `None` for a key a shortcut cannot use.
+fn pressed(event: &KeyEvent) -> Option<String> {
+    let m = &event.mods;
+    // `cmd` is ⌘ on macOS and Ctrl elsewhere.
+    let mac = cfg!(target_os = "macos");
+    let key = match &event.key {
+        Key::Text(t) => {
+            let mut chars = t.chars();
+            let c = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            key_name(c)?
+        }
+        Key::Command(c) => key_name(*c)?,
+        Key::Function(n) => format!("F{n}"),
+        Key::Enter => "Enter".to_owned(),
+        Key::Tab => "Tab".to_owned(),
+        _ => return None,
+    };
+    let parts = [
+        (m.ctrl || (m.cmd && !mac), "Ctrl"),
+        (m.alt, "Alt"),
+        (m.shift, "Shift"),
+        (m.logo || (m.cmd && mac), "Super"),
+    ];
+    let mut text: Vec<&str> = parts.iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect();
+    text.push(&key);
+    Some(text.join("+"))
+}
+
+/// A typed character as a shortcut's key: a letter, a digit or Space.
+fn key_name(c: char) -> Option<String> {
+    match c {
+        ' ' => Some("Space".to_owned()),
+        c if c.is_ascii_alphanumeric() => Some(c.to_ascii_uppercase().to_string()),
+        _ => None,
+    }
+}
+
+/// Keeps the typed shortcut once it names one and binds it at once; otherwise says why not.
+/// Unchanged text asks again only on Enter after a refusal (the keys may be free now), so
+/// leaving the field never brings up a desktop dialog by itself.
 fn apply_shortcut(s: &mut State, enter: bool, tx: &mut Tx) {
     let page = &mut s.settings;
     let typed = page.shortcut.text.trim().to_owned();
-    if typed == page.settings.launcher_shortcut && !enter {
+    let refused = matches!(page.shortcut_status, ShortcutStatus::Refused(_));
+    if typed == page.settings.launcher_shortcut && !(enter && refused) {
         page.shortcut_error = None;
         return;
     }
-    match ve_ui_model::hotkey::Keys::parse(&typed) {
+    match Keys::parse(&typed) {
         Ok(keys) => {
             let canonical = keys.to_string();
             page.shortcut_error = None;
@@ -330,14 +415,57 @@ fn apply_shortcut(s: &mut State, enter: bool, tx: &mut Tx) {
     }
 }
 
-/// Registers `canonical` as the Launcher's global shortcut with the desktop. A no-op until #104
-/// rebinds the running Launcher (`crate::launcher::shortcut::bind` binds only at startup), so
-/// the saved shortcut applies the next time the app starts, as [`launcher_status`] says.
-fn apply_launcher_shortcut(_: &mut State, _canonical: &str) {}
+/// Asks the desktop for `canonical` through the Launcher's binding code, releasing the old
+/// shortcut; the answer comes back to [`SettingsPage::shortcut_reported`]. A headless run has no
+/// Launcher to bind for.
+fn apply_launcher_shortcut(s: &mut State, canonical: &str) {
+    let page = &mut s.settings;
+    let (Some(launcher), Some(main)) = (page.launcher.clone(), page.handle.clone()) else {
+        return;
+    };
+    page.shortcut_status = ShortcutStatus::Pending;
+    crate::launcher::bind_shortcut(canonical, launcher, true, move |status| {
+        main.update(move |s: &mut State, _| s.settings.shortcut_reported(status));
+    });
+}
 
-/// What the Launcher section says about the saved shortcut.
-fn launcher_status(shortcut: &str) -> String {
-    format!("{shortcut} is saved as the Launcher's shortcut; a change applies the next time the app starts")
+/// What the Launcher section says about the shortcut, and in which color.
+pub(super) fn launcher_status(status: &ShortcutStatus, p: &Palette) -> (String, rune::Color) {
+    let fallback = format!(
+        "Open the Launcher from the tray menu, or bind the command `{} --launcher` to a key in your desktop's shortcut settings.",
+        env!("CARGO_BIN_NAME")
+    );
+    match status {
+        ShortcutStatus::Pending => ("Asking the desktop for the shortcut…".to_owned(), p.muted),
+        ShortcutStatus::Active(trigger) => (format!("{trigger} opens the Launcher from any app"), p.muted),
+        ShortcutStatus::InDesktop {
+            asked,
+            settings_opened: true,
+        } => (
+            format!("Your desktop keeps the Launcher's shortcut in its own settings; they are open to set {asked} there"),
+            p.muted,
+        ),
+        ShortcutStatus::InDesktop { asked, .. } => (
+            format!("Your desktop keeps the Launcher's shortcut in its own settings; set {asked} in its shortcut settings"),
+            p.warning,
+        ),
+        ShortcutStatus::Refused(why) => {
+            let why = match why {
+                Refusal::Held {
+                    trigger,
+                    settings_opened: true,
+                } => format!("Your desktop already binds {trigger}; its shortcut settings are open to change it"),
+                Refusal::Held { trigger, .. } => {
+                    format!(
+                        "Your desktop or another program already holds {trigger}; free it in the desktop's shortcut settings, or press another"
+                    )
+                }
+                Refusal::Declined => "Declined in the desktop's dialog".to_owned(),
+                Refusal::Other(reason) => format!("The desktop gave no shortcut ({reason})"),
+            };
+            (format!("{why}. {fallback}"), p.warning)
+        }
+    }
 }
 
 /// The Updates section: the daily-check switch, Check now and what the last check found.
