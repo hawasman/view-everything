@@ -55,21 +55,26 @@ In the UI sandbox (see `AGENTS.md`), `VE_BIN=rune` runs this binary and `ui NAME
 
 ### The table (`table.rs`)
 
-Every list (Browse, Cleaner, Duplicates, Performance, Apps, Work, Network) draws with `table::Table`
-(today only the `table` scene does, until those pages are built):
+Every list (Browse, Cleaner, Duplicates, Performance, Apps, Work, Network) draws with `table::Table`:
 a sticky header whose columns sort (an arrow on the sorted one), a size bar inside a size cell,
 the row count and the cursor's row, Back to top, hover, the cursor and selection. Only the rows in
 view are built; there is no pager.
 
 - **Rows:** implement `table::Rows` for the page's data: `len`, `cell(id, col)` (text),
   `bar(id)` (0 to 1, for a column with `bar`), `sorted(col, descending)` (every id in order; runs
-  on a thread of its own) and `inspect(id)` (what the Inspector shows). Ids are `0..len` and
-  stable: a sort reorders positions, never ids.
+  on a thread of its own), `inspect(id)` (what the Inspector shows) and, for rows that change in
+  place, `same(id)` (what the row stands for across readings: a Process by PID and start time;
+  the id by default). Ids are `0..len` and stable: a sort reorders positions, never ids.
 - **Columns:** a `&'static [table::Column]`: `title`, `width` (`None` takes the space left),
   `end` (numbers at the cell's end) and `bar` (needs a `width`).
 - **State:** `Table::new(key, columns, rows)` in the page's state (`key` prefixes every key the
   table draws: `KEY/r{pos}` rows, `KEY/sort/{col}` headers, `KEY/scroll`, `KEY/top`), and one
-  line in `table::TABLES` so `poll` reaches it. Rows changed (a new Query): build a new `Table`.
+  line in `table::TABLES` so `poll` reaches it. `sort_by(sort)` gives it a first sort. Rows
+  changed (a new Query): build a new `Table`. Rows read again (a live list, a new Moment):
+  `set_rows(rows)` keeps the sort (run again off the UI thread), the selection and the cursor of
+  rows that are `same`, puts new rows last until the sort lands, and has drawn rows show the new
+  text. `budget(cells)` raises the text cells a frame shapes, for a table whose every row changes
+  each reading (Processes: one viewport a frame, no placeholder frames).
 - **Drawing:** `table::view(s, get, get_mut, p)` with `get`/`get_mut` reaching the table in
   `State`; it fills the height it is given (give its parent `grow(1.0).min_h(0.0)`).
 - **Mouse and keys:** click selects alone, Ctrl+click toggles, Shift+click selects the range;
@@ -82,7 +87,7 @@ view are built; there is no pager.
 - **Reading the selection:** `selection()` (count, cursor), `selected_ids()`, `sort()`.
 - **What keeps frames under 8 ms** (#83, #138; 200,000 rows, `--scene table`): rows keyed by
   position with a fixed `virtual_rows_version` (a sort rekeys nothing), a `memo` per row on
-  (id, selected, cursor, theme) and one per row's text on the id, `virtual_overscan(0.0, 0.0)`, at most
+  (id, generation, selected, cursor, theme) and one per row's text on (id, generation), `virtual_overscan(0.0, 0.0)`, at most
   15 text cells shaped a frame (rows past that are placeholders that `poll` fills on the next
   frames), sorts off the UI thread, and a scroll that never runs the view (the visible range is
   bookkeeping only). Selection is a bit per id, so it survives a sort.
@@ -91,7 +96,10 @@ view are built; there is no pager.
 
 1. Write `src/pages/<name>.rs` exporting `pub const PAGE: PageDef` (copy a placeholder page): the
    `ve_engine::ui::Page` it is, its title, rail label and group, whether the Query filters it,
-   when the rail shows it, and its `view`.
+   when the rail shows it, and its `view`. `lane` (or `None`) draws the page's lane on the
+   Timeline dock, under the dock's row while the page shows: its Module over time, taking its own
+   pointer and keys (Performance's scrubs the Moment). `facts` (or `None`) gives the Inspector
+   (label, value) rows under the id for what the page put there.
 2. Replace the placeholder's `view` with the page's own. A page draws only its area, title row
    first (`widgets::page_title`); the shell draws everything around it.
 3. Keep the page's state in its own struct, one field of `State` (`state.rs`), and its tests in

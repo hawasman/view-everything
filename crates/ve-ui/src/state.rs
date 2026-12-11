@@ -31,6 +31,10 @@ pub struct State {
     pub table_demo: Option<crate::table::Table>,
     /// The Overview's reading and its Recently modified Query editor.
     pub overview: crate::pages::overview::OverviewState,
+    /// Performance's sample, Processes table and lane.
+    pub performance: crate::pages::performance::PerformanceState,
+    /// Apps' lists and tables.
+    pub apps: crate::pages::apps::AppsState,
 }
 
 impl Default for State {
@@ -48,6 +52,8 @@ impl Default for State {
             engine: None,
             table_demo: None,
             overview: Default::default(),
+            performance: Default::default(),
+            apps: Default::default(),
         }
     }
 }

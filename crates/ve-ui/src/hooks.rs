@@ -8,10 +8,13 @@ use crate::table;
 
 /// Once at startup, with the waker other threads call when they have something to show.
 pub fn setup(_: &mut State, waker: Waker) {
+    crate::pages::performance::setup(waker.clone());
+    crate::pages::apps::setup(waker.clone());
     table::setup(waker);
 }
 
 /// At the start of every frame. Returns whether state changed.
 pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
-    table::poll(s, tx)
+    let pages = crate::pages::performance::poll(s) | crate::pages::apps::poll(s);
+    table::poll(s, tx) | pages
 }

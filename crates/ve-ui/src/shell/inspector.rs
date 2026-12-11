@@ -1,8 +1,9 @@
 //! The Inspector on the right (ADR-0015): what is selected anywhere, in one shape: kind, title,
 //! facts. Esc clears it; leaving a page clears it.
 
-use rune::{El, col, text};
+use rune::{El, ScrollSpec, col, text};
 
+use crate::pages;
 use crate::state::State;
 use crate::theme::{self, Palette};
 use crate::widgets::caption;
@@ -21,8 +22,44 @@ pub fn view(s: &State, p: &Palette) -> El {
         return panel.child(caption("Select an Entry, a Location or a Task to see it here.", p).wrap());
     };
     let title = if sel.name.is_empty() { sel.id.as_str() } else { sel.name.as_str() };
-    panel
+    let panel = panel
         .child(text(sel.kind).key("inspector/kind").font(theme::SMALL).color(p.muted))
         .child(text(title).key("inspector/title").font(theme::SECTION).color(p.text).wrap())
-        .child(text(sel.id.as_str()).key("inspector/id").font(theme::SMALL).color(p.muted).wrap())
+        .child(text(sel.id.as_str()).key("inspector/id").font(theme::SMALL).color(p.muted).wrap());
+    // What the page that put it here knows of it, scrolling when it is long (a command line).
+    let Some(facts) = pages::def(s.page).facts else {
+        return panel;
+    };
+    let mut list = col()
+        .key("inspector/facts")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(theme::GAP)
+        .scroll(ScrollSpec::default());
+    for (i, (label, value)) in facts(s).into_iter().enumerate() {
+        list = list.child(
+            col()
+                .key(format!("inspector/fact/{i}"))
+                .w_full()
+                .gap(theme::TIGHT)
+                .child(caption(&label, p))
+                .child(text(breakable(&value)).font(theme::BODY).color(p.text).wrap()),
+        );
+    }
+    panel.child(list)
+}
+
+/// `value` with a line break allowed after each `/`, `=` and `,`: Rune's text wraps only where
+/// the line-break rules allow and has no break-anywhere, so a path or a command line with no
+/// space would run out of the Inspector.
+fn breakable(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + value.len() / 8);
+    for c in value.chars() {
+        out.push(c);
+        if matches!(c, '/' | '=' | ',') {
+            out.push('\u{200B}');
+        }
+    }
+    out
 }
