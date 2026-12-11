@@ -152,6 +152,7 @@ pub fn status(s: &State) -> Status {
             .open_dialogs()
             .into_iter()
             .chain(s.browse.saved.as_ref().map(|_| "Saved Queries".to_owned()))
+            .chain(s.cleaner.open_dialog().map(str::to_owned))
             .collect(),
         errors,
     }

@@ -70,6 +70,15 @@ enum Confirm {
     Admin,
 }
 
+impl Confirm {
+    fn title(self) -> &'static str {
+        match self {
+            Confirm::Clean => "Clean these now?",
+            Confirm::Admin => "Clean with admin rights?",
+        }
+    }
+}
+
 /// The Cleaner's part of the window's state.
 #[derive(Default)]
 pub struct CleanerState {
@@ -118,6 +127,11 @@ fn ticked_admin<'a>(look: &'a Look, ticked: &'a HashSet<Key>) -> impl Iterator<I
 }
 
 impl CleanerState {
+    /// The confirmation open now, by title, as `ve ui status` reports it.
+    pub fn open_dialog(&self) -> Option<&'static str> {
+        self.confirm.map(Confirm::title)
+    }
+
     /// The Cleanables the Cleanup Plan holds of the user's own.
     fn plan(&self) -> impl Iterator<Item = &Cleanable> {
         ticked_own(&self.look, &self.ticked)
@@ -682,7 +696,7 @@ fn breakdown(st: &CleanerState, p: &Palette) -> El {
 /// cannot be undone.
 fn dialog(st: &CleanerState, confirm: Confirm, window: (f32, f32), p: &Palette) -> El {
     let (title, ok, body) = match confirm {
-        Confirm::Clean => ("Clean these now?", "Clean", col().w_full().child(body_text(clean_words(st), p))),
+        Confirm::Clean => (confirm.title(), "Clean", col().w_full().child(body_text(clean_words(st), p))),
         Confirm::Admin => {
             let (n, bytes) = st.counts.admin_plan;
             let paths: Vec<PathBuf> = st.admin_plan().map(|c| c.path.clone()).collect();
@@ -698,7 +712,7 @@ fn dialog(st: &CleanerState, confirm: Confirm, window: (f32, f32), p: &Palette) 
                 .font(theme::SMALL)
                 .color(p.text);
             (
-                "Clean with admin rights?",
+                confirm.title(),
                 "Clean as admin",
                 col().w_full().gap(theme::INNER).child(body_text(words, p)).child(
                     col()

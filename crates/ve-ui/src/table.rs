@@ -636,7 +636,7 @@ pub fn view(s: &State, get: Get, get_mut: GetMut, p: &Palette) -> El {
 /// selected, and the jump to the top.
 fn summary(t: &Table, p: &Palette) -> El {
     let len = t.len();
-    let mut words = format!("{} rows", count(len));
+    let mut words = format!("{} {}", count(len), if len == 1 { "row" } else { "rows" });
     if let Some(pos) = t.sel.shown_cursor() {
         words.push_str(&format!(" · row {}", count(pos + 1)));
     }
