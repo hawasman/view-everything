@@ -32,8 +32,8 @@ pub const PAGE: PageDef = PageDef {
     foot: false,
     shown: super::always,
     view,
-    facts: None,
     lane: None,
+    facts: None,
 };
 
 /// Rows of Largest files, Recently modified and Largest Owners.

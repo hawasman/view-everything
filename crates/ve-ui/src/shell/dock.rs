@@ -2,11 +2,12 @@
 //! Each Module's lane (Snapshots, Performance, Network) joins it with that Module's page.
 
 use chrono::{Local, TimeZone};
-use rune::{El, row, text};
+use rune::{El, col, row, text};
 use ve_engine::timeline::Moment;
 use ve_engine::ui::Command;
 
 use crate::commands;
+use crate::pages;
 use crate::state::State;
 use crate::theme::{self, Palette};
 use crate::widgets::{Kind, button};
@@ -25,15 +26,12 @@ pub fn moment_label(moment: Moment, now: i64) -> String {
 
 pub fn view(s: &State, p: &Palette) -> El {
     let live = commands::is_live(s);
-    let mut dock = row()
-        .key("dock")
+    let mut bar = row()
+        .key("dock/row")
         .w_full()
         .h(theme::DOCK_H)
-        .px(theme::PAD)
         .gap(theme::GAP)
         .center_y()
-        .fill(p.ground)
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.border)
         .child(text("Timeline").font(theme::BODY_STRONG).color(p.text))
         .child(
             text(moment_label(s.moment, s.reading.now).as_str())
@@ -43,11 +41,22 @@ pub fn view(s: &State, p: &Palette) -> El {
         )
         .child(rune::el().grow(1.0));
     if !live {
-        dock = dock.child(button("dock/live", "Back to Live", Kind::Ghost, false, p, |s: &mut State, _| {
+        bar = bar.child(button("dock/live", "Back to Live", Kind::Ghost, false, p, |s: &mut State, _| {
             let _ = commands::run(s, Command::Moment(Moment::Live));
         }));
     }
-    dock
+    let dock = col()
+        .key("dock")
+        .w_full()
+        .px(theme::PAD)
+        .fill(p.ground)
+        .border_sides([1.0, 0.0, 0.0, 0.0], p.border)
+        .child(bar);
+    // The page's Module lane, under the dock's row while that page shows.
+    match pages::def(s.page).lane {
+        Some(lane) => dock.pb(theme::INNER).child(lane(s, p)),
+        None => dock,
+    }
 }
 
 #[cfg(test)]

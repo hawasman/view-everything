@@ -37,8 +37,8 @@ pub const PAGE: PageDef = PageDef {
     foot: false,
     shown: super::always,
     view,
-    facts: Some(facts),
     lane: None,
+    facts: Some(facts),
 };
 
 const TREE_KEY: &str = "browse/tree";

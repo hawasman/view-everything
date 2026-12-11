@@ -150,6 +150,22 @@ impl Selection {
         self.range = None;
     }
 
+    pub fn anchor(&self) -> Option<usize> {
+        self.anchor
+    }
+
+    /// A selection over `len` new rows carried from an old one: `ids` selected, the anchor and
+    /// cursor at the given positions ([`super::Table::set_rows`]).
+    pub fn carried(len: usize, ids: impl Iterator<Item = u32>, anchor: Option<usize>, cursor: Option<usize>) -> Selection {
+        let mut s = Selection::new(len);
+        for id in ids {
+            s.set(id, true);
+        }
+        s.anchor = anchor;
+        s.cursor = cursor;
+        s
+    }
+
     /// After a sort: the cursor stays on its row, which becomes the anchor.
     pub fn reorder(&mut self, order: &Order, old: &Order) {
         self.cursor = self.cursor.map(|p| order.pos_of[old.rows[p] as usize] as usize);

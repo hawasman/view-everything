@@ -10,6 +10,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -33,13 +34,19 @@ pub use selection::Selection;
 /// columns) is what kept Page Down near 8 ms in the window (#88); 32, the spike's, went to 10.
 const CELLS_PER_FRAME: usize = 15;
 
-fn cells_per_frame() -> usize {
-    if rune::is_headless() { usize::MAX } else { CELLS_PER_FRAME }
+fn cells_per_frame(per_frame: usize) -> usize {
+    if rune::is_headless() { usize::MAX } else { per_frame }
 }
 
 /// Every table in the window, for [`poll`]. A page with a table adds one line here.
-const TABLES: &[fn(&mut State) -> Option<&mut Table>] =
-    &[|s| s.table_demo.as_mut(), |s| s.browse.tree.as_mut(), |s| s.browse.flat.as_mut()];
+const TABLES: &[fn(&mut State) -> Option<&mut Table>] = &[
+    |s| s.table_demo.as_mut(),
+    |s| s.browse.tree.as_mut(),
+    |s| s.browse.flat.as_mut(),
+    |s| s.performance.table.as_mut(),
+    |s| s.apps.installed.as_mut(),
+    |s| s.apps.starts.as_mut(),
+];
 
 /// How a page reaches its table from the window's state, in handlers.
 pub type Get = fn(&State) -> Option<&Table>;
@@ -73,6 +80,12 @@ pub trait Rows: Send + Sync + 'static {
     /// indented `depth` steps and, for a folder, has a chevron that runs [`Hooks::toggle`].
     fn lead(&self, _id: u32) -> Option<Lead> {
         None
+    }
+    /// What row `id` stands for across [`Table::set_rows`]: rows of the old and the new rows with
+    /// the same value are the same thing (a Process by PID and start time), so its selection and
+    /// place carry over. By default the id itself.
+    fn same(&self, id: u32) -> u64 {
+        u64::from(id)
     }
 }
 
@@ -137,6 +150,11 @@ pub struct Table {
     /// A sort running off the UI thread, and where it hands its result.
     sorting: Option<Sort>,
     sorted: Arc<Mutex<Option<(Sort, Order)>>>,
+    /// Bumped by [`Table::set_rows`]: drawn rows' text depends on it, so new rows never show
+    /// the old rows' cells.
+    generation: u32,
+    /// Text cells a frame may shape ([`Table::budget`]).
+    per_frame: usize,
     /// A header clicked while a sort ran: sorted by once that one is shown.
     queued: Option<usize>,
     /// The rows in view, as Rune last reported them.
@@ -163,10 +181,12 @@ impl Table {
             sort: None,
             sorting: None,
             sorted: Arc::default(),
+            generation: 0,
+            per_frame: CELLS_PER_FRAME,
             queued: None,
             visible: 0..0,
             shown: None,
-            budget: Cell::new(cells_per_frame()),
+            budget: Cell::new(cells_per_frame(CELLS_PER_FRAME)),
             deferred: RefCell::new(Vec::new()),
             hooks: Hooks::default(),
         }
@@ -209,6 +229,15 @@ impl Table {
         format!("{}/m{pos}.", self.key)
     }
 
+    /// Text cells a frame may shape, for a table whose rows all change at once and often (a
+    /// live list): its whole viewport comes in one frame instead of over several placeholder
+    /// frames. Keep `cells` near the cells of one viewport.
+    pub fn budget(mut self, cells: usize) -> Table {
+        self.per_frame = cells;
+        self.budget.set(cells_per_frame(cells));
+        self
+    }
+
     /// Sorts by `col`, flipping the direction when it is already the sort, on a thread of its
     /// own; the rows keep scrolling meanwhile and [`poll`] shows the result.
     pub fn start_sort(&mut self, col: usize) {
@@ -216,10 +245,20 @@ impl Table {
             self.queued = Some(col);
             return;
         }
-        let by = Sort {
+        self.sort_by(Sort {
             col,
             descending: self.sort.is_some_and(|o| o.col == col && !o.descending),
-        };
+        });
+    }
+
+    /// Sorts by `by` on a thread of its own (a page's first sort, say); [`poll`] shows it. A
+    /// headless run (`--snap` draws one frame) sorts at once.
+    pub fn sort_by(&mut self, by: Sort) {
+        if rune::is_headless() {
+            let order = Order::new(self.rows.sorted(by.col, by.descending));
+            self.apply_sort(by, order);
+            return;
+        }
         self.sorting = Some(by);
         let (rows, out) = (self.rows.clone(), self.sorted.clone());
         let sort = move || {
@@ -230,6 +269,44 @@ impl Table {
         if thread::Builder::new().name("ve-table-sort".into()).spawn(sort).is_err() {
             self.sorting = None;
         }
+    }
+
+    /// Shows `rows` in place of the table's rows (a live list's next reading): rows that are
+    /// [`Rows::same`] as shown ones keep their place and their selection, new ones go last, and
+    /// the table's sort runs again over them off the UI thread. Drawn rows show the new text.
+    pub fn set_rows(&mut self, rows: Arc<dyn Rows>) {
+        let len = rows.len();
+        let new_id: HashMap<u64, u32> = (0..len as u32).map(|id| (rows.same(id), id)).collect();
+        let carried = |old: u32| new_id.get(&self.rows.same(old)).copied();
+        let mut placed = vec![false; len];
+        let mut ids = Vec::with_capacity(len);
+        for id in self.order.rows.iter().filter_map(|&old| carried(old)) {
+            if !std::mem::replace(&mut placed[id as usize], true) {
+                ids.push(id);
+            }
+        }
+        ids.extend((0..len as u32).filter(|&id| !placed[id as usize]));
+        let order = Order::new(ids);
+        let at = |pos: Option<usize>| {
+            let old = self.order.rows.get(pos?)?;
+            Some(order.pos_of[carried(*old)? as usize] as usize)
+        };
+        let sel = Selection::carried(
+            len,
+            self.selected_ids().filter_map(carried),
+            at(self.sel.anchor()),
+            at(self.sel.cursor()),
+        );
+        self.sel = sel;
+        self.rows = rows;
+        self.order = Arc::new(order);
+        self.generation = self.generation.wrapping_add(1);
+        // A sort still running is of the old rows: its result goes to a slot nobody reads.
+        self.sorted = Arc::default();
+        if let Some(by) = self.sorting.take().or(self.sort) {
+            self.sort_by(by);
+        }
+        wake();
     }
 
     /// A finished sort: show it, keeping the cursor on its row.
@@ -306,7 +383,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
     for get in TABLES {
         let Some(t) = get(s) else { continue };
-        t.budget.set(cells_per_frame());
+        t.budget.set(cells_per_frame(t.per_frame));
         let deferred = std::mem::take(t.deferred.get_mut());
         for &pos in &deferred {
             tx.invalidate_memos_by_prefix(t.memo_key(pos));
@@ -655,7 +732,7 @@ fn build_row(t: &Table, pos: usize, get_mut: GetMut, p: &Palette) -> El {
     let key = t.key;
     // A row rebuilds only when what it shows changes; its text has a memo of its own on the id,
     // so a selection or cursor change keeps it shaped.
-    memo(t.memo_key(pos), (id, selected, cursor, p.dark), || {
+    memo(t.memo_key(pos), (id, t.generation, selected, cursor, p.dark), || {
         let mut r = row()
             .key(t.row_key(pos))
             .w_full()
@@ -664,7 +741,9 @@ fn build_row(t: &Table, pos: usize, get_mut: GetMut, p: &Palette) -> El {
             .gap(theme::GAP)
             .center_y()
             .border_sides([0.0, 0.0, 1.0, 0.0], p.rule)
-            .child(memo(format!("{}t", t.memo_key(pos)), (id, p.dark), || row_cells(t, pos, id, p)))
+            .child(memo(format!("{}t", t.memo_key(pos)), (id, t.generation, p.dark), || {
+                row_cells(t, pos, id, p)
+            }))
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 let mods = tx.mods();
                 change(s, get_mut, |t| t.click(id, mods));

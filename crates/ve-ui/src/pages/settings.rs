@@ -42,8 +42,8 @@ pub const PAGE: PageDef = PageDef {
     foot: true,
     shown: super::always,
     view,
-    facts: None,
     lane: None,
+    facts: None,
 };
 
 /// How often the mounted Volumes are looked up again (a plugged-in drive appears within this).

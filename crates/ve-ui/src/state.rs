@@ -34,6 +34,10 @@ pub struct State {
     pub browse: crate::pages::browse::BrowseState,
     /// The entry actions' menu, Trash dialog and note.
     pub actions: crate::actions::Actions,
+    /// Performance's sample, Processes table and lane.
+    pub performance: crate::pages::performance::PerformanceState,
+    /// Apps' lists and tables.
+    pub apps: crate::pages::apps::AppsState,
 }
 
 impl Default for State {
@@ -53,6 +57,8 @@ impl Default for State {
             overview: Default::default(),
             browse: Default::default(),
             actions: Default::default(),
+            performance: Default::default(),
+            apps: Default::default(),
         }
     }
 }

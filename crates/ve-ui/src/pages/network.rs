@@ -16,8 +16,8 @@ pub const PAGE: PageDef = PageDef {
     foot: false,
     shown: |s| s.reading.has_network,
     view,
-    facts: None,
     lane: None,
+    facts: None,
 };
 
 fn view(_: &State, _: &mut Cx<State>, p: &Palette) -> El {

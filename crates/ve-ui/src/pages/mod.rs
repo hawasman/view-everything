@@ -10,13 +10,13 @@ use ve_engine::ui::Page;
 use crate::state::State;
 use crate::theme::Palette;
 
-mod apps;
+pub mod apps;
 pub mod browse;
 mod cleaner;
 mod duplicates;
 mod network;
 pub mod overview;
-mod performance;
+pub mod performance;
 pub mod settings;
 mod work;
 
@@ -37,12 +37,14 @@ pub struct PageDef {
     pub shown: fn(&State) -> bool,
     /// Draws the page's area.
     pub view: fn(&State, &mut Cx<State>, &Palette) -> El,
-    /// The Inspector's facts (label, value) of what it shows from this page, under its id.
+    /// The page's lane on the Timeline dock, drawn under the dock's row while the page shows:
+    /// its Module over time. The lane takes its own pointer and keys (a press or drag scrubs the
+    /// Moment through `commands::run`).
+    pub lane: Option<fn(&State, &Palette) -> El>,
+    /// What the Inspector lists under the id for what this page put there, as (label, value)
+    /// rows; empty when it knows nothing more.
     #[allow(clippy::type_complexity)]
     pub facts: Option<fn(&State) -> Vec<(String, String)>>,
-    /// The page's lane in the Timeline dock.
-    #[allow(dead_code)] // The dock draws it once a page has one (w5-system's Wave).
-    pub lane: Option<fn(&State, &Palette) -> El>,
 }
 
 impl PageDef {

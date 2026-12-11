@@ -1,8 +1,9 @@
 //! The Inspector on the right (ADR-0015): what is selected anywhere, in one shape: kind, title,
 //! facts. Esc clears it; leaving a page clears it.
 
-use rune::{El, Tx, col, row, text};
+use rune::{El, ScrollSpec, Tx, col, text};
 
+use crate::pages;
 use crate::state::State;
 use crate::theme::{self, Palette};
 use crate::widgets::{self, Kind, caption};
@@ -25,17 +26,6 @@ pub fn view(s: &State, p: &Palette) -> El {
         .child(text(sel.kind).key("inspector/kind").font(theme::SMALL).color(p.muted))
         .child(text(title).key("inspector/title").font(theme::SECTION).color(p.text).wrap())
         .child(text(sel.id.as_str()).key("inspector/id").font(theme::SMALL).color(p.muted).wrap());
-    let facts = crate::pages::def(s.page).facts.map(|f| f(s)).unwrap_or_default();
-    for (i, (label, value)) in facts.iter().enumerate() {
-        panel = panel.child(
-            row()
-                .key(format!("inspector/fact/{i}"))
-                .w_full()
-                .gap(theme::GAP)
-                .child(text(label.as_str()).font(theme::SMALL).color(p.muted).grow(1.0))
-                .child(text(value.as_str()).font(theme::SMALL).color(p.text)),
-        );
-    }
     // An Entry anywhere can be shown among its siblings in Browse (`crate::actions`).
     if sel.kind == "Entry" && !sel.id.is_empty() {
         let path = std::path::PathBuf::from(&sel.id);
@@ -48,5 +38,40 @@ pub fn view(s: &State, p: &Palette) -> El {
             move |s: &mut State, _: &mut Tx| crate::actions::show_in_browse(s, path.clone()),
         ));
     }
-    panel
+    // What the page that put it here knows of it, scrolling when it is long (a command line).
+    let Some(facts) = pages::def(s.page).facts else {
+        return panel;
+    };
+    let mut list = col()
+        .key("inspector/facts")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(theme::GAP)
+        .scroll(ScrollSpec::default());
+    for (i, (label, value)) in facts(s).into_iter().enumerate() {
+        list = list.child(
+            col()
+                .key(format!("inspector/fact/{i}"))
+                .w_full()
+                .gap(theme::TIGHT)
+                .child(caption(&label, p))
+                .child(text(breakable(&value)).font(theme::BODY).color(p.text).wrap()),
+        );
+    }
+    panel.child(list)
+}
+
+/// `value` with a line break allowed after each `/`, `=` and `,`: Rune's text wraps only where
+/// the line-break rules allow and has no break-anywhere, so a path or a command line with no
+/// space would run out of the Inspector.
+fn breakable(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + value.len() / 8);
+    for c in value.chars() {
+        out.push(c);
+        if matches!(c, '/' | '=' | ',') {
+            out.push('\u{200B}');
+        }
+    }
+    out
 }
