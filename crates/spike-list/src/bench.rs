@@ -9,7 +9,7 @@ use std::time::Instant;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 use crate::table::{Column, Sort};
-use crate::{SORTED, State, count, on_key, start_sort, view};
+use crate::{SORTED, State, count, on_key, poll_rows, start_sort, view};
 
 const SIZE: (f32, f32) = (1440.0, 900.0);
 const DT: f64 = 1.0 / 120.0;
@@ -116,6 +116,8 @@ pub fn run(rows: usize) {
         },
     );
     rt.on_key = Some(on_key);
+    // The rows' per-frame budget; the sort below is handed over by hand, to time its frame.
+    rt.poll = Some(poll_rows);
     let first = frame(&mut rt);
     for _ in 0..30 {
         frame(&mut rt);

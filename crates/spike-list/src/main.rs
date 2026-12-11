@@ -11,6 +11,7 @@ mod selection;
 mod table;
 
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Instant;
@@ -25,6 +26,12 @@ pub const ROW_H: f32 = 24.0;
 /// Rows a Page Up or Page Down moves: about one viewport at the window's default size (a fixed
 /// count; the spike does not follow a resize).
 const PAGE: usize = 32;
+/// Rows a frame builds in full (text shaped). Rune costs about 0.12 to 0.2 ms per row it
+/// mounts with text at an idle clock, so a frame that brings in a whole viewport (37 rows: a
+/// jump, Page Down, a finished sort) would take 6.5 to 9 ms. Rows past this many are built as
+/// placeholders without text and built in full on the next frames, which spreads a viewport
+/// over three frames of about 3 ms each.
+const FULL_ROWS_PER_FRAME: usize = 16;
 
 pub struct State {
     table: Arc<Table>,
@@ -35,6 +42,10 @@ pub struct State {
     sorting: Option<Sort>,
     /// How long the last sort took, in ms.
     sort_ms: Option<f64>,
+    /// Rows the current frame may still build in full; `poll_rows` refills it every frame.
+    budget: Cell<usize>,
+    /// Positions built as placeholders this frame, built in full on the next.
+    deferred: RefCell<Vec<usize>>,
 }
 
 impl State {
@@ -47,6 +58,8 @@ impl State {
             sort: None,
             sorting: None,
             sort_ms: None,
+            budget: Cell::new(FULL_ROWS_PER_FRAME),
+            deferred: RefCell::new(Vec::new()),
         }
     }
 
@@ -123,11 +136,30 @@ fn setup(_: &mut State, waker: Waker) {
     let _ = WAKER.set(waker);
 }
 
-fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
-    let Some(done) = SORTED.lock().unwrap().take() else { return false };
-    let (by, order, ms) = done;
+fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
+    let rows = poll_rows(s, 0.0, tx);
+    let Some((by, order, ms)) = SORTED.lock().unwrap().take() else {
+        return rows;
+    };
     s.apply_sort(by, order, ms);
     true
+}
+
+/// Refills the frame's budget of full rows and has the rows built as placeholders last frame
+/// built again, in full as far as the budget goes.
+pub fn poll_rows(s: &mut State, _: f64, tx: &mut Tx) -> bool {
+    s.budget.set(FULL_ROWS_PER_FRAME);
+    let deferred = std::mem::take(s.deferred.get_mut());
+    for &pos in &deferred {
+        tx.invalidate_memos_by_prefix(memo_key(pos));
+    }
+    !deferred.is_empty()
+}
+
+/// A row's memo id; the trailing `.` keeps `m12.` from prefixing `m123.` in
+/// `invalidate_memos_by_prefix`.
+fn memo_key(pos: usize) -> String {
+    format!("m{pos}.")
 }
 
 fn row_key(pos: usize) -> String {
@@ -223,16 +255,15 @@ fn build_row(s: &State, pos: usize, t: &tok::Theme) -> El {
     let id = s.order.rows[pos];
     let selected = s.sel.is_selected(id);
     let cursor = s.sel.cursor() == Some(pos);
-    // A row rebuilds only when what it shows changes, not on every commit of the view.
-    memo(row_key(pos), (id, selected, cursor), || {
+    // A row rebuilds only when what it shows changes, not on every commit of the view; its text
+    // has a memo of its own on the row's id, so a selection or cursor change keeps it shaped.
+    memo(memo_key(pos), (id, selected, cursor), || {
         let mut r = row()
             .w_full()
             .h(ROW_H)
             .px(space::S3)
-            .gap(space::S3)
             .items_center()
-            .child(text(s.table.name(id)).font(type_::BODY).color(t.text).grow(1.0))
-            .child(text(size_label(s.table.size(id))).font(type_::BODY).color(t.text_secondary))
+            .child(memo(format!("{}t", memo_key(pos)), id, || row_text(s, pos, id, t)))
             .on_press(move |s: &mut State, tx: &mut Tx| click(s, id, tx.mods()));
         if selected {
             r = r.fill(t.press);
@@ -242,6 +273,26 @@ fn build_row(s: &State, pos: usize, t: &tok::Theme) -> El {
         }
         r
     })
+}
+
+/// A row's name and size. Past the frame's budget it is a placeholder without text instead,
+/// which `poll_rows` has built in full on the next frame.
+fn row_text(s: &State, pos: usize, id: u32, t: &tok::Theme) -> El {
+    let cell = row().grow(1.0).gap(space::S3).items_center();
+    let left = s.budget.get();
+    if left == 0 {
+        let mut deferred = s.deferred.borrow_mut();
+        if deferred.is_empty()
+            && let Some(wake) = WAKER.get()
+        {
+            wake();
+        }
+        deferred.push(pos);
+        return cell;
+    }
+    s.budget.set(left - 1);
+    cell.child(text(s.table.name(id)).font(type_::BODY).color(t.text).grow(1.0))
+        .child(text(size_label(s.table.size(id))).font(type_::BODY).color(t.text_secondary))
 }
 
 fn header_button(label: &str, column: Column, s: &State, t: &tok::Theme) -> El {
@@ -339,6 +390,7 @@ mod tests {
             },
         );
         rt.on_key = Some(on_key);
+        rt.poll = Some(poll);
         rt.frame(0.0);
         rt
     }
@@ -367,6 +419,22 @@ mod tests {
         rt.frame(0.016);
         assert_eq!(rt.state.sel.count(), 9_999);
         assert!(rt.a11y_json().contains("9,999 selected"));
+    }
+
+    #[test]
+    fn a_jump_shows_every_row_in_full_within_three_frames() {
+        let mut rt = runtime(10_000);
+        rt.key(KeyEvent::from(Key::End));
+        rt.frame(0.016);
+        // The 600 px viewport holds about 22 rows, more than one frame builds in full.
+        let named = |rt: &mut Runtime<State>| {
+            let tree = rt.a11y_json();
+            (10_000 - 20..10_000).filter(|&id| tree.contains(rt.state.table.name(id))).count()
+        };
+        assert!(named(&mut rt) < 20);
+        rt.frame(0.032);
+        rt.frame(0.048);
+        assert_eq!(named(&mut rt), 20);
     }
 
     #[test]
