@@ -51,8 +51,12 @@ pub struct New {
 /// was seen.
 #[derive(Default)]
 pub struct Marks {
-    /// The minutes folded in the last [`SPIKE_BASELINE`] and their Traffic, oldest first.
-    totals: VecDeque<(i64, Bytes)>,
+    /// The minutes folded in the last [`SPIKE_BASELINE`], their Traffic and whether each was a
+    /// spike against the minutes before it, oldest first.
+    totals: VecDeque<(i64, Bytes, bool)>,
+    /// The received and the sent of `totals`, each sorted, for the baseline's percentile.
+    received: Vec<u64>,
+    sent: Vec<u64>,
     first_program: HashMap<Arc<str>, i64>,
     first_pair: HashMap<(Arc<str>, IpAddr), i64>,
     /// The newest minute folded.
@@ -74,10 +78,21 @@ impl Marks {
         }
         self.through = Some(minute.time);
         let Some(flows) = &minute.flows else { return };
-        self.totals.push_back((minute.time, total(flows, minute.other)));
-        while self.totals.front().is_some_and(|&(t, _)| t <= minute.time - SPIKE_BASELINE) {
+        while let Some(&(t, b, _)) = self.totals.front() {
+            if t > minute.time - SPIKE_BASELINE {
+                break;
+            }
             self.totals.pop_front();
+            remove(&mut self.received, b.received);
+            remove(&mut self.sent, b.sent);
         }
+        let b = total(flows, minute.other);
+        // With no minutes before it there is nothing to stand out from.
+        let spike = !self.received.is_empty()
+            && (b.received > threshold(&self.received) || b.sent > threshold(&self.sent));
+        self.totals.push_back((minute.time, b, spike));
+        insert(&mut self.received, b.received);
+        insert(&mut self.sent, b.sent);
         for f in flows.iter().filter(|f| f.moved() > 0) {
             self.first_program.entry(f.program.clone()).or_insert(minute.time);
             self.first_pair.entry((f.program.clone(), f.destination)).or_insert(minute.time);
@@ -86,15 +101,11 @@ impl Marks {
 
     /// The spikes whose minutes start from `from` to `to` (inclusive), oldest first: each run
     /// of consecutive minutes whose received or sent is above the [`SPIKE_PERCENTILE`] of the
-    /// folded minutes of the [`SPIKE_BASELINE`] and at least [`SPIKE_AT_LEAST`].
+    /// folded minutes of the [`SPIKE_BASELINE`] before it and at least [`SPIKE_AT_LEAST`]. A
+    /// minute's mark is decided when it is folded, so later minutes never change it.
     pub fn spikes(&self, from: i64, to: i64) -> Vec<SpikeRun> {
-        let received = threshold(self.totals.iter().map(|(_, b)| b.received));
-        let sent = threshold(self.totals.iter().map(|(_, b)| b.sent));
         let mut runs: Vec<SpikeRun> = Vec::new();
-        for &(time, b) in self.totals.iter().filter(|(t, _)| (from..=to).contains(t)) {
-            if b.received <= received && b.sent <= sent {
-                continue;
-            }
+        for &(time, b, _) in self.totals.iter().filter(|(t, _, spike)| *spike && (from..=to).contains(t)) {
             match runs.last_mut() {
                 Some(run) if run.to + 1 == time => {
                     run.to = time + 59;
@@ -145,11 +156,20 @@ fn total(flows: &[Flow], other: Bytes) -> Bytes {
     })
 }
 
-/// What a minute must move more than to be a spike: the [`SPIKE_PERCENTILE`] of `minutes`
-/// (nearest rank), and no less than just under [`SPIKE_AT_LEAST`].
-fn threshold(minutes: impl Iterator<Item = u64>) -> u64 {
-    let mut sorted: Vec<u64> = minutes.collect();
-    sorted.sort_unstable();
+fn insert(sorted: &mut Vec<u64>, value: u64) {
+    let at = sorted.partition_point(|&v| v < value);
+    sorted.insert(at, value);
+}
+
+fn remove(sorted: &mut Vec<u64>, value: u64) {
+    if let Ok(at) = sorted.binary_search(&value) {
+        sorted.remove(at);
+    }
+}
+
+/// What a minute must move more than to be a spike: the [`SPIKE_PERCENTILE`] of the `sorted`
+/// minutes before it (nearest rank), and no less than just under [`SPIKE_AT_LEAST`].
+fn threshold(sorted: &[u64]) -> u64 {
     let floor = SPIKE_AT_LEAST - 1;
     if sorted.is_empty() {
         return floor;
@@ -261,6 +281,17 @@ mod tests {
         minutes.extend(steady(week_later, 300, MB));
         minutes.push(minute(week_later + 300 * 60, &[("steam", "10.0.0.7", 100 * MB, 0)]));
         assert_eq!(folded(&minutes).spikes(week_later, i64::MAX).len(), 1);
+    }
+
+    #[test]
+    fn a_spike_is_measured_against_the_minutes_before_it_only() {
+        let mut minutes = steady(0, 300, MB);
+        let t = 300 * 60;
+        minutes.push(minute(t, &[("steam", "10.0.0.7", 100 * MB, 0)]));
+        // A busier day after it does not take the mark back.
+        minutes.extend(steady(t + 60, 300, 500 * MB));
+        let marks = folded(&minutes);
+        assert_eq!(marks.spikes(t, t).len(), 1);
     }
 
     #[test]
