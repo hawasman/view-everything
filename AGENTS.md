@@ -35,6 +35,7 @@ scripts/ui-sandbox.sh stop  NAME                 # always stop when done
 - Logs: `$XDG_RUNTIME_DIR/ve-ui-sandbox/NAME/app.log` (app) and `kwin.log`.
 - `VE_BIN` may point at a wrapper script, which is how to put a tool around the app. Frame times and GPU/CPU load: `scripts/ui-sandbox.sh perf NAME` starts a sandbox under MangoHud (overlay top-right, frame-time CSV logs in `$XDG_RUNTIME_DIR/ve-ui-sandbox/NAME/mangohud/`). Heap: a wrapper that sets `LD_PRELOAD=/usr/lib/libjemalloc.so.2 MALLOC_CONF=prof:true,prof_active:true,lg_prof_sample:18,lg_prof_interval:29,prof_prefix:/tmp/jeprof/ve`, then `jeprof --text target/release/view-everything /tmp/jeprof/ve.*.heap`.
 - Slow frames: `VE_FRAME_TRACE=8` (threshold in ms) makes every `render` slower than that print `frame-trace: <view> took N ms` to `app.log`; a wrapper script as `VE_BIN` sets it. A long `Shell::render` is the frame waiting for the Index lock (a Sync is writing); a long page render is that page's own work.
+- Frame times on a large Index: run the sandbox with `VE_SANDBOX_MEMORY_HIGH=4G` (and `VE_SANDBOX_MEMORY_MAX` above it). The default cap (1536M) protects the desktop while several sandboxes run, but a Sync of a full home folder (5.6M Entries: about 1 GB resident plus the page cache its reads charge to the scope) passes it, and from then on every allocation, the UI thread's too, stalls in reclaim: frames of 80 to 140 ms that are wait, not work (#146). Check `memory.events` (`high`) in the scope's cgroup when frames are slow and CPU is low.
 
 ### The Rune window (`view-everything-rune`)
 

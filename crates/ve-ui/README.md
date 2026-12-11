@@ -74,7 +74,8 @@ view are built; there is no pager.
   `set_rows(rows)` keeps the sort (run again off the UI thread), the selection and the cursor of
   rows that are `same`, puts new rows last until the sort lands, and has drawn rows show the new
   text. `budget(cells)` raises the text cells a frame shapes, for a table whose every row changes
-  each reading (Processes: one viewport a frame, no placeholder frames).
+  each reading (Processes: one viewport a frame, no placeholder frames), from the table's second
+  frame on: its first frame also builds the page around it, so it shapes the default (#146).
 - **Drawing:** `table::view(s, get, get_mut, p)` with `get`/`get_mut` reaching the table in
   `State`; it fills the height it is given (give its parent `grow(1.0).min_h(0.0)`).
 - **Mouse and keys:** click selects alone, Ctrl+click toggles, Shift+click selects the range;

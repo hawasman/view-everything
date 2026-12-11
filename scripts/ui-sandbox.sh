@@ -27,7 +27,8 @@
 # then show no real files; the app also sees DIR as the home folder /home/$VE_SANDBOX_USER
 # (default demo). VE_SANDBOX_USER=NAME sets that user name (greeting, home path). VE_SANDBOX_SETTINGS=FILE seeds the sandbox's settings.toml (e.g. theme).
 # VE_SANDBOX_MEMORY_HIGH (default 1536M), VE_SANDBOX_MEMORY_MAX (2G) and
-# VE_SANDBOX_SWAP_MAX (1G) override the caps.
+# VE_SANDBOX_SWAP_MAX (1G) override the caps. Raise them (e.g. VE_SANDBOX_MEMORY_HIGH=4G) to
+# time frames on a large Index: past the high cap every allocation stalls in reclaim (#146).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
