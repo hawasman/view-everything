@@ -9,8 +9,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, Once};
+use std::time::Duration;
 
 use rune::{AppHandle, Cx, El, ScrollSpec, TextEdit, Tx, col, text};
 use ve_core::CategoryMap;
@@ -171,7 +171,7 @@ impl Reading {
             }
         }
         Reading {
-            mounted: Some(mounted()),
+            mounted: mounted(),
             offline,
             remote_synced,
             syncing,
@@ -198,18 +198,22 @@ fn asking(engine: &Engine, now: i64) -> Vec<Asking> {
         .collect()
 }
 
-/// The Volumes mounted now, looked up again at most every [`MOUNTS_EVERY`].
-fn mounted() -> Vec<VolumeInfo> {
-    static LAST: Mutex<Option<(Instant, Vec<VolumeInfo>)>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    match &*last {
-        Some((at, volumes)) if at.elapsed() < MOUNTS_EVERY => volumes.clone(),
-        _ => {
-            let volumes = ve_scan::discover_volumes();
-            *last = Some((Instant::now(), volumes.clone()));
-            volumes
-        }
-    }
+/// The Volumes mounted now, as a thread of their own last found them (every [`MOUNTS_EVERY`]):
+/// looking them up can wait on a slow mount, and the sampler calls this with the Index's read
+/// lock held. `None` until the first look-up ends.
+fn mounted() -> Option<Vec<VolumeInfo>> {
+    static FOUND: Mutex<Option<Vec<VolumeInfo>>> = Mutex::new(None);
+    static LOOKING: Once = Once::new();
+    LOOKING.call_once(|| {
+        let _ = rune::task::spawn("mounted Volumes", || {
+            loop {
+                let volumes = ve_scan::discover_volumes();
+                *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(volumes);
+                rune::task::sleep(MOUNTS_EVERY);
+            }
+        });
+    });
+    FOUND.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 fn view(s: &State, cx: &mut Cx<State>, p: &Palette) -> El {
@@ -504,10 +508,8 @@ fn set_permission(s: &mut State, kind: Kind, on: bool, tx: &mut Tx) {
             ve_ui_model::autostart::set(true)?;
         }
         engine.permissions().grant(kind, chrono::Utc::now().timestamp())?;
-        match kind {
-            Kind::LiveHelper => engine.set_live_helper(true),
-            Kind::NetTrace => engine.set_net_helper(true),
-            _ => {}
+        if kind == Kind::LiveHelper {
+            engine.set_live_helper(true);
         }
         Ok(())
     };

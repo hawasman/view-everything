@@ -10,7 +10,7 @@ use super::{Asking, permission_changed, section, set_permission};
 use crate::controls;
 use crate::state::State;
 use crate::theme::{self, Palette};
-use crate::widgets::{self, Kind as Button};
+use crate::widgets::{self, Kind as ButtonKind};
 
 pub fn view(s: &State, p: &Palette) -> El {
     let reading = &s.reading.settings;
@@ -79,7 +79,7 @@ fn request(ix: usize, asking: &Asking, granted: &[Permission], now: i64, p: &Pal
         .child(widgets::button(
             &format!("settings/permissions/asking/{ix}/approve"),
             "Approve",
-            Button::Secondary,
+            ButtonKind::Secondary,
             false,
             p,
             move |s: &mut State, tx: &mut Tx| {
