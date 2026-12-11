@@ -7819,6 +7819,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "spike-launcher"
+version = "0.3.0-rc.1"
+dependencies = [
+ "rune",
+ "ve-ui-model",
+ "x11rb",
+]
+
+[[package]]
 name = "spike-rune"
 version = "0.3.0-rc.1"
 dependencies = [
