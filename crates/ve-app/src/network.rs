@@ -15,6 +15,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::sync::Arc;
+use ve_engine::net::helper::TCP_ONLY;
 use ve_engine::net::{
     Connection, Connections, Holder, Interface, InterfaceSummary, Net, NetSample, ProgramTraffic, RETAINED, Summary, Traffic,
 };
@@ -25,10 +26,6 @@ use ve_engine::timeline::Moment;
 const UNSUPPORTED: &str = "unsupported";
 /// What a reading that is unknown this second says: never zero.
 const UNKNOWN: &str = "—";
-
-/// What Traffic counts without the administrator Permission, in one static line: a fact, with
-/// nothing to click.
-pub const TRAFFIC_SCOPE: &str = "TCP only, your processes";
 
 fn rate(reading: &Reading<u64>) -> String {
     reading
@@ -192,6 +189,8 @@ const TRAFFIC_PROGRAM_W: f32 = 260.;
 /// the hour.
 fn traffic_panel(traffic: &Reading<Arc<Traffic>>, hour: &Summary, moment: Moment, cx: &App) -> Div {
     let p = palette(cx);
+    // What Traffic leaves out, in one static line: a fact, with nothing to click.
+    let scope = traffic.value().map_or(Some(TCP_ONLY), |t| t.scope());
     let (body, note) = match traffic {
         Reading::Unsupported => (caption(UNSUPPORTED, cx).into_any_element(), None),
         Reading::Value(t) if t.flows.is_empty() => {
@@ -236,7 +235,7 @@ fn traffic_panel(traffic: &Reading<Arc<Traffic>>, hour: &Summary, moment: Moment
                     .gap(px(8.))
                     .items_baseline()
                     .child(section_title("Traffic per Program", cx))
-                    .child(caption(TRAFFIC_SCOPE, cx))
+                    .children(scope.map(|s| caption(s, cx)))
                     .children(note.map(|n| caption(format!("· {n}"), cx))),
             )
             .child(body),

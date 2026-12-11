@@ -235,6 +235,9 @@ pub struct Engine {
     pub net: net::Net,
     /// The Apps Module's installed programs (`apps.list`).
     pub apps: apps::Apps,
+    /// The Traffic helper while it runs (`set_net_helper`), and whether it ended on its own.
+    net_helper: Mutex<Option<net::helper::NetHelper>>,
+    net_helper_ended: Arc<AtomicBool>,
 }
 
 impl Engine {
@@ -345,6 +348,8 @@ impl Engine {
             newest_query,
             indexer: Mutex::new(Some(indexer)),
             apps: apps::Apps::new(),
+            net_helper: Mutex::new(None),
+            net_helper_ended: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -438,6 +443,8 @@ impl Engine {
     pub fn shutdown(&self) {
         // The Timeline's unwritten seconds, before a save that can take seconds.
         self.perf.flush();
+        // The Traffic helper ends with the app.
+        self.net_helper.lock().take();
         if self.is_busy() {
             if let Some(path) = &self.shared.index_path {
                 let _saving = self.shared.saving.lock();

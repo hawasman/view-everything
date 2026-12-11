@@ -17,6 +17,7 @@
 
 #[cfg(target_os = "linux")]
 mod diag;
+pub mod helper;
 mod linux;
 pub mod names;
 pub mod traffic;

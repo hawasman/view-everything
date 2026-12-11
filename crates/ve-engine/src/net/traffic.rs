@@ -64,12 +64,22 @@ pub struct Traffic {
     /// Empty in a log written before Traffic was kept per Program.
     #[serde(default)]
     pub flows: Vec<Flow>,
+    /// Whether the administrator Permission's helper counted it: every protocol and every
+    /// user's Processes. Otherwise TCP only, and only the user's own Processes.
+    #[serde(default)]
+    pub complete: bool,
 }
 
 impl Traffic {
     /// `bytes` moved over this table's seconds, per second.
     pub fn rate(&self, bytes: u64) -> u64 {
         bytes / u64::from(self.seconds.max(1))
+    }
+
+    /// The line that says what it leaves out: [`TCP_ONLY`](super::helper::TCP_ONLY) unless
+    /// it is complete.
+    pub fn scope(&self) -> Option<&'static str> {
+        (!self.complete).then_some(super::helper::TCP_ONLY)
     }
 
     /// Its Flows per Program, with their Destinations, the most first; without Owners
@@ -281,7 +291,13 @@ pub(crate) fn traffic(
     }
     flows.sort_by(most_first);
     let seconds = u32::try_from(now - prev.time).unwrap_or(u32::MAX);
-    (Reading::Value(Traffic { time: now, seconds, flows }), Some(counters))
+    let traffic = Traffic {
+        time: now,
+        seconds,
+        flows,
+        complete: false,
+    };
+    (Reading::Value(traffic), Some(counters))
 }
 
 /// The allocation of Program `name`: the one this reading or the one before already has.
@@ -306,6 +322,7 @@ pub(crate) fn keep_traffic(now: Traffic) -> (Arc<Traffic>, Arc<Traffic>) {
         time: now.time,
         seconds: now.seconds,
         flows: now.flows[..moving].to_vec(),
+        complete: now.complete,
     });
     (Arc::new(now), kept)
 }
@@ -355,7 +372,7 @@ pub(crate) fn roll_up(tables: &[Arc<Traffic>], keep: usize) -> Option<(Vec<Flow>
 }
 
 /// The order of traffic tables: the most bytes first, then by Program and Destination.
-fn most_first(a: &Flow, b: &Flow) -> std::cmp::Ordering {
+pub(crate) fn most_first(a: &Flow, b: &Flow) -> std::cmp::Ordering {
     b.moved()
         .cmp(&a.moved())
         .then_with(|| a.program.cmp(&b.program))

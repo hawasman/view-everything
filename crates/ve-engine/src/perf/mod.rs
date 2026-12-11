@@ -382,6 +382,8 @@ pub(crate) struct Store {
     disk: Mutex<Option<disk::Folder>>,
     /// How many rollups were written, for readers that keep what they read.
     minutes_written: AtomicU64,
+    /// What the Traffic helper counted, which the recorder takes while it counts.
+    pub(crate) complete: Arc<crate::net::helper::Complete>,
     repaint: Repaint,
 }
 
@@ -418,6 +420,7 @@ impl Perf {
                 wake: Condvar::new(),
                 disk: Mutex::new(None),
                 minutes_written: AtomicU64::new(0),
+                complete: Arc::default(),
                 repaint,
             }),
         }
@@ -825,7 +828,7 @@ impl Store {
         let io = self.process_io.load(Ordering::Relaxed);
         let machine_ticks = counters.cpu.value().map(|c| c.total.total);
         let read = reader.backend.processes(io);
-        let (connections, traffic) = read_connections(reader, now, read.value());
+        let (connections, traffic) = read_connections(reader, now, read.value(), &self.complete);
         let prev = reader.prev_processes.take().filter(|p| now > p.time && now - p.time <= MAX_STEP);
         reader.retained = Reading::Unsupported;
         let none = |connections, traffic| {
@@ -853,24 +856,39 @@ impl Store {
     }
 }
 
-/// Reads the connections and the Traffic at second `now`, each holder found in
-/// the process table `table` read with them; keeps their top parts in `reader` and returns
-/// them all, each `None` when it cannot be read (traffic also at a run's first reading).
+/// Reads the connections and the Traffic at second `now`, each holder found in the process
+/// table `table` read with them; keeps their top parts in `reader` and returns them all, each
+/// `None` when it cannot be read (traffic also at a run's first reading). While the helper
+/// counts (`complete`), Traffic is what it counted, every protocol and user; otherwise the TCP
+/// counts of the user's own sockets.
 fn read_connections(
     reader: &mut Reader,
     now: i64,
     table: Option<&ProcessCountersTable>,
+    complete: &crate::net::helper::Complete,
 ) -> (Option<Arc<Connections>>, Option<Arc<Traffic>>) {
-    let Reading::Value(sockets) = reader.backend.connections() else {
-        reader.connections = Reading::Unsupported;
-        reader.live_connections = None;
-        reader.traffic = Reading::Unsupported;
-        reader.tcp = None;
-        return (None, None);
+    let (connections, tcp) = match reader.backend.connections() {
+        Reading::Value(sockets) => {
+            let prev_tcp = reader.tcp.take().filter(|p| now - p.time <= MAX_STEP);
+            let (traffic, tcp) = crate::net::traffic::traffic(now, &sockets, table, prev_tcp.as_ref());
+            reader.tcp = tcp;
+            let (live, kept) = crate::net::keep(
+                crate::net::connections(sockets, table, reader.live_connections.as_deref()),
+                reader.live_connections.as_ref(),
+                reader.connections.value(),
+            );
+            reader.connections = Reading::Value(kept);
+            reader.live_connections = Some(live.clone());
+            (Some(live), traffic)
+        }
+        Reading::Unsupported => {
+            reader.connections = Reading::Unsupported;
+            reader.live_connections = None;
+            reader.tcp = None;
+            (None, Reading::Unsupported)
+        }
     };
-    let prev_tcp = reader.tcp.take().filter(|p| now - p.time <= MAX_STEP);
-    let (traffic, tcp) = crate::net::traffic::traffic(now, &sockets, table, prev_tcp.as_ref());
-    reader.tcp = tcp;
+    let traffic = complete.take(now).map_or(tcp, Reading::Value);
     let live_traffic = match traffic {
         Reading::Value(traffic) => {
             let (live, kept) = crate::net::keep_traffic(traffic);
@@ -882,14 +900,7 @@ fn read_connections(
             None
         }
     };
-    let (live, kept) = crate::net::keep(
-        crate::net::connections(sockets, table, reader.live_connections.as_deref()),
-        reader.live_connections.as_ref(),
-        reader.connections.value(),
-    );
-    reader.connections = Reading::Value(kept);
-    reader.live_connections = Some(live.clone());
-    (Some(live), live_traffic)
+    (connections, live_traffic)
 }
 
 /// A platform with no reader: nothing is ever recorded.
