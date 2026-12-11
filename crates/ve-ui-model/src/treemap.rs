@@ -115,23 +115,68 @@ impl Tile {
 /// What a set of tiles is laid out for: the View id, the zoom root, the pixel size and the Depth.
 pub type LayoutKey = (u64, Focus, [i32; 2], u8);
 
+/// What a window asked for when the zoom root is found on the layout thread ([`Layouter::ask`]):
+/// the View id, the pixel size and the Depth.
+pub type AskKey = (u64, [i32; 2], u8);
+
 struct Request {
     view: Arc<View>,
-    root: Focus,
+    /// `None`: the View's zoom root ([`zoom_root`]), found on the layout thread.
+    root: Option<Focus>,
     size: (f32, f32),
     depth: u8,
+}
+
+/// What a window shows of a tile, read with the layout so drawing reads no Index.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TileFacts {
+    /// [`tile_name`]; empty for an Entry that left the Index.
+    pub name: String,
+    pub on_disk: u64,
+    pub logical: u64,
+    pub files: u64,
+    /// A file's folder, when that is not the zoom root: the line above its name.
+    pub folder: Option<String>,
+    /// The Owner's name, kind and detail.
+    pub owner: Option<(String, OwnerKind, String)>,
+}
+
+/// A finished layout, with what a window draws beside the tiles.
+pub struct Laid {
+    pub key: LayoutKey,
+    pub tiles: Vec<Tile>,
+    /// One per tile, in order; empty unless the Layouter describes ([`Layouter::start_described`]).
+    pub facts: Vec<TileFacts>,
+    /// The zoom root's folders from its Location's root down, with their names.
+    pub path: Vec<(EntryId, String)>,
+    /// The zoom root's Filtered On-disk Size.
+    pub root_on_disk: u64,
 }
 
 /// Lays out tiles on a background thread, so a new View or a zoom never stalls a frame. Only
 /// the newest request is served; the panel keeps painting the previous tiles until it arrives.
 pub struct Layouter {
     requests: Sender<Request>,
-    results: Receiver<(LayoutKey, Vec<Tile>)>,
+    results: Receiver<Laid>,
     requested: Option<LayoutKey>,
+    asked: Option<AskKey>,
 }
+
+/// Called on the layout thread when a layout is finished, besides the Engine's repaint.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 impl Layouter {
     pub fn start(shared: Arc<Shared>, categories: CategoryMap) -> Layouter {
+        Layouter::spawn(shared, categories, false, None)
+    }
+
+    /// A Layouter whose layouts carry each tile's [`TileFacts`] and the zoom root's path, and
+    /// which runs `wake` when one is finished.
+    pub fn start_described(shared: Arc<Shared>, categories: CategoryMap, wake: Wake) -> Layouter {
+        Layouter::spawn(shared, categories, true, Some(wake))
+    }
+
+    fn spawn(shared: Arc<Shared>, categories: CategoryMap, describe: bool, wake: Option<Wake>) -> Layouter {
         let (requests, inbox) = mpsc::channel::<Request>();
         let (outbox, results) = mpsc::channel();
         thread::Builder::new()
@@ -139,27 +184,44 @@ impl Layouter {
             .spawn(move || {
                 while let Ok(first) = inbox.recv() {
                     let request = inbox.try_iter().last().unwrap_or(first);
-                    let key = key_of(&request.view, request.root, request.size, request.depth);
                     let area = Rect {
                         x0: 0.0,
                         y0: 0.0,
                         x1: request.size.0,
                         y1: request.size.1,
                     };
-                    let mut tiles = {
+                    let (root, mut tiles) = {
                         let index = shared.index.read();
-                        layout_tiles(&index, &request.view.filter, &categories, request.root, area, request.depth)
+                        let root = request.root.unwrap_or_else(|| zoom_root(&index, &request.view));
+                        (
+                            root,
+                            layout_tiles(&index, &request.view.filter, &categories, root, area, request.depth),
+                        )
                     };
+                    let key = key_of(&request.view, root, request.size, request.depth);
                     // Folder colours walk many Entries: take the lock a slice of tiles at a time,
                     // so a sync writing to the Index waits for one slice, not the whole layout.
                     for slice in tiles.chunks_mut(64) {
                         let index = shared.index.read();
                         colour_folders(slice, &index, &request.view.filter, &categories);
                     }
-                    if outbox.send((key, tiles)).is_err() {
+                    let mut laid = Laid {
+                        key,
+                        tiles,
+                        facts: Vec::new(),
+                        path: Vec::new(),
+                        root_on_disk: 0,
+                    };
+                    if describe {
+                        describe_laid(&mut laid, &shared.index.read(), &request.view);
+                    }
+                    if outbox.send(laid).is_err() {
                         return;
                     }
                     (shared.repaint)();
+                    if let Some(wake) = &wake {
+                        wake();
+                    }
                 }
             })
             .expect("spawn treemap thread");
@@ -167,6 +229,7 @@ impl Layouter {
             requests,
             results,
             requested: None,
+            asked: None,
         }
     }
 
@@ -177,6 +240,11 @@ impl Layouter {
 
     /// The newest finished layout, if one arrived since the last call; older ones are dropped.
     pub fn finished(&self) -> Option<(LayoutKey, Vec<Tile>)> {
+        self.finished_laid().map(|l| (l.key, l.tiles))
+    }
+
+    /// [`Layouter::finished`] with what was read beside the tiles.
+    pub fn finished_laid(&self) -> Option<Laid> {
         self.results.try_iter().last()
     }
 
@@ -189,15 +257,99 @@ impl Layouter {
         self.requested = Some(key);
         let _ = self.requests.send(Request {
             view: view.clone(),
-            root,
+            root: Some(root),
             size,
             depth,
         });
     }
+
+    /// Asks for tiles of `view`'s zoom root in a `size` area, unless already asked: the root is
+    /// found on the layout thread, so the caller takes no Index lock.
+    pub fn ask(&mut self, view: &Arc<View>, size: (f32, f32), depth: u8) {
+        let key = ask_key(view.id, size, depth);
+        if self.asked == Some(key) {
+            return;
+        }
+        self.asked = Some(key);
+        let _ = self.requests.send(Request {
+            view: view.clone(),
+            root: None,
+            size,
+            depth,
+        });
+    }
+
+    /// The newest [`Layouter::ask`].
+    pub fn asked(&self) -> Option<AskKey> {
+        self.asked
+    }
+}
+
+/// The [`AskKey`] of a layout's key.
+pub fn ask_key_of(key: LayoutKey) -> AskKey {
+    (key.0, key.2, key.3)
+}
+
+fn ask_key(view: u64, size: (f32, f32), depth: u8) -> AskKey {
+    (view, [size.0.round() as i32, size.1.round() as i32], depth)
 }
 
 fn key_of(view: &View, root: Focus, size: (f32, f32), depth: u8) -> LayoutKey {
     (view.id, root, [size.0.round() as i32, size.1.round() as i32], depth)
+}
+
+/// Reads what a window draws beside `laid`'s tiles: each tile's facts, the zoom root's path and
+/// size.
+pub fn describe_laid(laid: &mut Laid, index: &Index, view: &View) {
+    let root = laid.key.1;
+    laid.path = std::iter::successors(root.folder(), |&id| index.parent(id))
+        .map(|id| (id, tile_name(index, id).into_owned()))
+        .collect();
+    laid.path.reverse();
+    laid.root_on_disk = root.totals(index, &view.filter).on_disk;
+    laid.facts = laid
+        .tiles
+        .iter()
+        .map(|t| {
+            if !index.is_live(t.id) {
+                return TileFacts::default();
+            }
+            let totals = view.filter.totals(index, t.id);
+            let folder = (!t.is_dir)
+                .then(|| index.parent(t.id))
+                .flatten()
+                .filter(|&p| Some(p) != root.folder())
+                .map(|p| index.display_name(p).into_owned());
+            TileFacts {
+                name: tile_name(index, t.id).into_owned(),
+                on_disk: totals.on_disk,
+                logical: totals.logical,
+                files: totals.files,
+                folder,
+                owner: index.entry_owner(t.id).map(|o| (o.name.clone(), o.kind, o.detail.clone())),
+            }
+        })
+        .collect();
+}
+
+/// [`Layouter::ask`]'s answer laid out on the calling thread: for tests and a headless scene.
+pub fn lay(index: &Index, view: &View, categories: &CategoryMap, size: (f32, f32), depth: u8) -> Laid {
+    let root = zoom_root(index, view);
+    let area = Rect {
+        x0: 0.0,
+        y0: 0.0,
+        x1: size.0,
+        y1: size.1,
+    };
+    let mut laid = Laid {
+        key: key_of(view, root, size, depth),
+        tiles: layout(index, &view.filter, categories, root, area, depth),
+        facts: Vec::new(),
+        path: Vec::new(),
+        root_on_disk: 0,
+    };
+    describe_laid(&mut laid, index, view);
+    laid
 }
 
 /// Height of the band carrying a folder's name and size: taller for top-level folders.

@@ -1,11 +1,13 @@
 //! Browse: the Entries the Query matches, as a tree (the Locations, folders opening on demand,
 //! siblings ordered by On-disk Size) or as a flat list (every match, largest first), on the shared
-//! table. A row's context menu, double-click and Enter are the entry actions (`crate::actions`);
-//! the title row has Saved Queries and Export CSV. The Treemap, Filters and Compare with (#91)
-//! take a column beside the lists.
+//! table, with the Categories under them. A row's context menu, double-click and Enter are the
+//! entry actions (`crate::actions`); the title row has Saved Queries, Filters and Export CSV.
+//! Beside the lists: the Filters column (when open) and the Treemap. Compare with (the Snapshot
+//! nearest the Moment) adds the tree's Change column; the dock's lane has the Snapshots.
 //!
 //! The lists follow the Engine's View, read at the start of each frame ([`poll`]); whatever needs
-//! the Index (the tree, the flat list's cells, the Inspector's facts) is read off the UI thread.
+//! the Index (the tree, the flat list's cells, the Treemap, the Inspector's facts) is read off the
+//! UI thread.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -22,8 +24,12 @@ use crate::theme::{self, Palette};
 use crate::widgets::{self, Kind};
 use crate::{actions, controls};
 
+mod categories;
+mod compare;
+mod filters;
 mod rows;
 mod saved;
+mod treemap;
 
 use rows::{FlatRows, TreeAsk, TreeBuilt, TreeRows};
 pub use saved::SavedDialog;
@@ -37,7 +43,7 @@ pub const PAGE: PageDef = PageDef {
     foot: false,
     shown: super::always,
     view,
-    lane: None,
+    lane: Some(compare::lane),
     facts: Some(facts),
 };
 
@@ -73,6 +79,13 @@ pub struct BrowseState {
     pub saved: Option<SavedDialog>,
     /// A new tree was shown: its rows' memos must be dropped on the next frame.
     memos_stale: bool,
+    pub filters: filters::FiltersState,
+    pub treemap: treemap::TreemapState,
+    pub compare: compare::CompareState,
+    /// The width of the dock's Snapshot lane, as last laid out.
+    compare_lane_w: f32,
+    /// The Categories listing their extensions.
+    open_categories: HashSet<ve_core::Category>,
 }
 
 impl Default for BrowseState {
@@ -94,6 +107,11 @@ impl Default for BrowseState {
             facts_asked: None,
             saved: None,
             memos_stale: false,
+            filters: Default::default(),
+            treemap: Default::default(),
+            compare: Default::default(),
+            compare_lane_w: 0.0,
+            open_categories: HashSet::new(),
         }
     }
 }
@@ -121,13 +139,32 @@ fn flat_mut(s: &mut State) -> Option<&mut Table> {
     s.browse.flat.as_mut()
 }
 
-/// The Entry row `id` of the tree or flat list shows.
+/// The Entry row `id` of the tree or flat list shows (a `(removed)` row shows none).
 fn entry_of(s: &State, in_tree: bool, id: u32) -> Option<EntryId> {
     if in_tree {
-        s.browse.tree_rows.as_ref()?.rows.get(id as usize).map(|r| r.entry)
+        s.browse
+            .tree_rows
+            .as_ref()?
+            .rows
+            .get(id as usize)
+            .filter(|r| !r.gone)
+            .map(|r| r.entry)
     } else {
         s.browse.flat_rows.as_ref()?.entry(id)
     }
+}
+
+/// For each Entry the list shown selects: the Entry, then the folders above it that the list
+/// knows (the tree's open folders), nearest first. The Treemap outlines the first it draws.
+fn selected_ancestry(s: &State) -> Vec<Vec<EntryId>> {
+    let b = &s.browse;
+    if !b.show_tree {
+        return selected_entries(s, false).into_iter().map(|id| vec![id]).collect();
+    }
+    let (Some(t), Some(rows)) = (b.tree.as_ref(), b.tree_rows.as_ref()) else {
+        return Vec::new();
+    };
+    t.selected_ids().map(|id| rows.ancestry(id)).filter(|c| !c.is_empty()).collect()
 }
 
 /// The Entries a list selects, in its order.
@@ -234,6 +271,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         }
     }
     changed |= follow_facts(s);
+    changed |= filters::poll(s);
     let Some(engine) = s.engine.clone() else { return changed };
     // Another page shows: the lists catch up when Browse opens.
     if s.page != Page::Browse {
@@ -249,6 +287,8 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         set_view(s, latest, tx);
         changed = true;
     }
+    changed |= compare::poll(s);
+    changed |= treemap::poll(s);
     if s.browse.tree_stale {
         s.browse.tree_stale = false;
         build(s);
@@ -337,6 +377,8 @@ fn build(s: &mut State) {
     s.browse.tree_asked += 1;
     let asked = s.browse.tree_asked;
     let reveal = s.browse.reveal.as_ref().filter(|(_, q)| *q == view.query).map(|&(id, _)| id);
+    let comparison = s.browse.compare.result.clone();
+    let changes = comparison.is_some();
     let ask = TreeAsk {
         view,
         expanded: s.browse.expanded.clone(),
@@ -350,29 +392,35 @@ fn build(s: &mut State) {
             .as_ref()
             .and_then(|t| t.cursor_id())
             .and_then(|id| entry_of(s, true, id)),
+        comparison,
     };
     actions::later(
         "browse tree",
         move || rows::build_tree(&engine.shared.index, ask),
         move |s, built| {
             if s.browse.tree_asked == asked {
-                show_tree(s, built, reveal.is_some());
+                show_tree(s, built, reveal.is_some(), changes);
             }
         },
     );
 }
 
-/// Shows a built tree, with what it selects.
-fn show_tree(s: &mut State, built: TreeBuilt, revealed: bool) {
+/// Shows a built tree, with what it selects; `changes`: with the Change column.
+fn show_tree(s: &mut State, built: TreeBuilt, revealed: bool, changes: bool) {
     let TreeBuilt {
         rows,
         expanded,
-        sort,
+        mut sort,
         select,
         cursor,
         scroll,
     } = built;
-    let mut t = Table::new(TREE_KEY, rows::TREE_COLUMNS, rows.clone()).with_hooks(tree_hooks());
+    let columns = if changes { rows::TREE_COLUMNS_CHANGE } else { rows::TREE_COLUMNS };
+    // Sorted by Change, and the Change column is gone: back to the first order.
+    if sort.col >= columns.len() {
+        sort = rows::TREE_SORT;
+    }
+    let mut t = Table::new(TREE_KEY, columns, rows.clone()).with_hooks(tree_hooks());
     t.mark_sorted(sort);
     let had = !select.is_empty();
     let _ = t.select_ids(select, cursor);
@@ -424,6 +472,17 @@ fn view(s: &State, cx: &mut Cx<State>, p: &Palette) -> El {
             |s: &mut State, _: &mut Tx| saved::open(s),
         ))
         .child(widgets::button(
+            "browse/filters",
+            &match b.filters.active() {
+                0 => "Filters".to_owned(),
+                n => format!("Filters · {n}"),
+            },
+            if b.filters.open { Kind::Primary } else { Kind::Secondary },
+            false,
+            p,
+            |s: &mut State, _: &mut Tx| s.browse.filters.open = !s.browse.filters.open,
+        ))
+        .child(widgets::button(
             "browse/export",
             "Export CSV",
             Kind::Secondary,
@@ -452,18 +511,50 @@ fn view(s: &State, cx: &mut Cx<State>, p: &Palette) -> El {
             )
             .key("browse/capped")
         });
-    // The lists' column; the Treemap, Filters and Compare with (#91) sit beside it.
-    let body = row().key("browse/body").w_full().grow(1.0).min_h(0.0).gap(theme::GAP).child(
-        col()
-            .key("browse/lists-column")
-            .grow(1.0)
-            .min_w(0.0)
-            .h_full()
-            .gap(theme::INNER)
-            .children(empty)
-            .children(capped)
-            .child(list),
-    );
+    // The lists over the Categories; beside them the Filters column (when open) and the Treemap.
+    // The lists take two thirds of what is left beyond each side's least width (the tree's Name
+    // needs it); the Treemap re-lays out as Filters opens and closes.
+    let lists = col()
+        .key("browse/lists-column")
+        .w(0.0)
+        // The Change column needs more room still.
+        .grow(if b.compare.result.is_some() { 3.0 } else { 2.0 })
+        .min_w(categories::MIN_W)
+        .h_full()
+        .gap(theme::INNER)
+        .children(empty)
+        .children(capped)
+        .child(col().key("browse/list").w_full().grow(1.0).min_h(0.0).child(list))
+        .child(categories::view(s, p));
+    let open = b.filters.open;
+    let side = row()
+        .key("browse/side")
+        .w(0.0)
+        .grow(1.0)
+        .min_w(if open {
+            filters::WIDTH + theme::GAP + treemap::MIN_W
+        } else {
+            treemap::MIN_W
+        })
+        .h_full()
+        .gap(theme::GAP)
+        .children(open.then(|| filters::view(s, p)))
+        .child(
+            col()
+                .key("browse/treemap-column")
+                .grow(1.0)
+                .min_w(treemap::MIN_W)
+                .h_full()
+                .child(treemap::view(s, cx, p)),
+        );
+    let body = row()
+        .key("browse/body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(theme::GAP)
+        .child(lists)
+        .child(side);
     let mut page = col()
         .key("page/browse")
         .w_full()
@@ -568,7 +659,14 @@ fn entry_facts(index: &ve_core::Index, view: Option<&View>, id: EntryId) -> Vec<
 }
 
 /// The headless scene: a tree of two Locations, one open two levels deep, a row selected.
+/// The View of every Entry of `index`, for a headless scene.
+fn view_of_index(index: &ve_core::Index) -> Arc<View> {
+    let categories = ve_core::CategoryMap::builtin();
+    Arc::new(View::compute(index, "", None, &categories, &mut view::FileOrder::default()))
+}
+
 pub fn scene(s: &mut State) {
+    treemap::scene(s);
     const DAY: i64 = 86_400_000_000_000;
     let now = s.reading.now * 1_000_000_000;
     let rows = Arc::new(rows::scene_tree(&[
