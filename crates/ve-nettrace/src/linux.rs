@@ -140,22 +140,26 @@ fn attach(ebpf: &mut Ebpf, btf: &Btf) -> Result<(), String> {
             Err(e) => eprintln!("ve-nettrace: {function} not counted: {e}"),
         }
     }
-    // tcp_recvmsg lost its `nonblock` argument in Linux 5.19, which moves its return value.
-    let name = if kernel_at_least(5, 19) {
-        "ve_tcp_recvmsg5"
-    } else {
-        "ve_tcp_recvmsg6"
-    };
-    let program: &mut FExit = ebpf
-        .program_mut(name)
-        .ok_or_else(|| format!("the eBPF object has no {name}"))?
-        .try_into()
-        .map_err(|e| format!("{name}: {e}"))?;
-    program
-        .load("tcp_recvmsg", btf)
-        .map_err(|e| format!("could not attach to tcp_recvmsg: {e}"))?;
-    program.attach().map_err(|e| format!("could not attach to tcp_recvmsg: {e}"))?;
-    Ok(())
+    // tcp_recvmsg lost its `nonblock` argument in Linux 5.19 (some distributions' older kernels
+    // too), which moves its return value. The six-argument variant reads past a five-argument
+    // function's return value, which the verifier refuses: so it is tried first, and the
+    // five-argument one is what such a kernel loads.
+    let mut refused = Vec::new();
+    for name in ["ve_tcp_recvmsg6", "ve_tcp_recvmsg5"] {
+        let program: &mut FExit = ebpf
+            .program_mut(name)
+            .ok_or_else(|| format!("the eBPF object has no {name}"))?
+            .try_into()
+            .map_err(|e| format!("{name}: {e}"))?;
+        match program.load("tcp_recvmsg", btf) {
+            Ok(()) => {
+                program.attach().map_err(|e| format!("could not attach to tcp_recvmsg: {e}"))?;
+                return Ok(());
+            }
+            Err(e) => refused.push(e.to_string()),
+        }
+    }
+    Err(format!("could not attach to tcp_recvmsg: {}", refused.join("; ")))
 }
 
 /// The key a map entry stands for; `None` for one of a protocol or family it never writes.
@@ -186,14 +190,6 @@ fn program(pid: u32) -> String {
         return path.strip_suffix(" (deleted)").unwrap_or(path).to_owned();
     }
     fs::read_to_string(format!("/proc/{pid}/comm")).map_or_else(|_| pid.to_string(), |name| name.trim_end().to_owned())
-}
-
-/// Whether the running kernel is at least `major.minor`.
-fn kernel_at_least(major: u32, minor: u32) -> bool {
-    let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
-    let mut parts = release.trim().split(['.', '-']).map(|p| p.parse::<u32>().unwrap_or(0));
-    let version = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
-    version >= (major, minor)
 }
 
 #[cfg(test)]

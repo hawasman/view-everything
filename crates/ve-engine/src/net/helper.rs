@@ -66,8 +66,10 @@ pub(crate) struct Complete {
 
 #[derive(Default)]
 struct State {
-    /// The helper is counting (it said `!ready`, and has not ended).
-    active: bool,
+    /// The newest helper run registered.
+    newest: u64,
+    /// The run counting now (it said `!ready`, and has not ended).
+    counting: Option<u64>,
     /// The second the recorder last took the counts; `None` until its first take.
     since: Option<i64>,
     pending: HashMap<(Arc<str>, IpAddr), Bytes>,
@@ -76,23 +78,43 @@ struct State {
 }
 
 impl Complete {
-    /// The helper started or stopped counting. Either way what was counted so far is dropped:
-    /// it cannot be told over which seconds it was.
-    pub(crate) fn set_active(&self, on: bool) {
+    /// A new helper run; it counts from [`Complete::start`] on. Only the newest run can start,
+    /// so a helper switched off and on again never has two runs counting.
+    pub(crate) fn register(&self) -> u64 {
         let mut state = self.state.lock();
-        state.active = on;
-        state.since = None;
-        state.pending.clear();
+        state.newest += 1;
+        state.newest
+    }
+
+    /// Helper run `run` counts from now on, if it is the newest. What was counted before is
+    /// dropped: it cannot be told over which seconds it was.
+    pub(crate) fn start(&self, run: u64) {
+        let mut state = self.state.lock();
+        if run == state.newest {
+            state.counting = Some(run);
+            state.since = None;
+            state.pending.clear();
+        }
+    }
+
+    /// Helper run `run` ended or was stopped; an older run ending late changes nothing.
+    pub(crate) fn stop(&self, run: u64) {
+        let mut state = self.state.lock();
+        if state.counting == Some(run) {
+            state.counting = None;
+            state.since = None;
+            state.pending.clear();
+        }
     }
 
     pub(crate) fn is_active(&self) -> bool {
-        self.state.lock().active
+        self.state.lock().counting.is_some()
     }
 
-    /// Adds what `program` moved with `address`.
-    pub(crate) fn add(&self, program: &str, address: IpAddr, received: u64, sent: u64) {
+    /// Adds what `program` moved with `address`, as helper run `run` counted it.
+    pub(crate) fn add(&self, run: u64, program: &str, address: IpAddr, received: u64, sent: u64) {
         let mut state = self.state.lock();
-        if !state.active {
+        if state.counting != Some(run) {
             return;
         }
         let program = match state.programs.get(program) {
@@ -108,14 +130,12 @@ impl Complete {
         bytes.sent += sent;
     }
 
-    /// The Traffic counted since the last take, as of second `now`; `None` while the helper is
-    /// not counting, and at the first take after it started, which only marks where the next
-    /// counts from.
+    /// The Traffic counted since the last take, as of second `now`; `None` while no helper
+    /// counts, and at the first take after one started, which only marks where the next counts
+    /// from.
     pub(crate) fn take(&self, now: i64) -> Option<Traffic> {
         let mut state = self.state.lock();
-        if !state.active {
-            return None;
-        }
+        state.counting?;
         let Some(since) = state.since.replace(now).filter(|&s| s < now) else {
             // Counted over seconds it cannot tell: the next take counts from here.
             state.pending.clear();
@@ -146,6 +166,8 @@ pub struct NetHelper {
     stdin: Option<ChildStdin>,
     stopped: Arc<AtomicBool>,
     complete: Arc<Complete>,
+    /// Its run in `complete`.
+    run: u64,
 }
 
 impl NetHelper {
@@ -162,6 +184,7 @@ impl NetHelper {
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().expect("stdout was piped");
         let stopped = Arc::new(AtomicBool::new(false));
+        let run = complete.register();
         let (flag, live, counts) = (stopped.clone(), stopped.clone(), complete.clone());
         thread::Builder::new().name("ve-nettrace".into()).spawn(move || {
             read_records(
@@ -169,19 +192,24 @@ impl NetHelper {
                 || {
                     // A helper switched off while the password prompt was open counts nothing.
                     if !live.load(Ordering::Relaxed) {
-                        counts.set_active(true);
+                        counts.start(run);
                         ready();
                     }
                 },
-                |program, address, received, sent| counts.add(program, address, received, sent),
+                |program, address, received, sent| counts.add(run, program, address, received, sent),
             );
-            counts.set_active(false);
+            counts.stop(run);
             let code = child.wait().ok().and_then(|s| s.code());
             if !flag.load(Ordering::Relaxed) {
                 ended(code);
             }
         })?;
-        Ok(NetHelper { stdin, stopped, complete })
+        Ok(NetHelper {
+            stdin,
+            stopped,
+            complete,
+            run,
+        })
     }
 }
 
@@ -189,7 +217,7 @@ impl Drop for NetHelper {
     /// Ends the helper by closing its stdin.
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Relaxed);
-        self.complete.set_active(false);
+        self.complete.stop(self.run);
         self.stdin.take();
     }
 }
@@ -343,18 +371,40 @@ mod tests {
     #[test]
     fn the_recorder_takes_what_was_counted_since_its_last_take() {
         let complete = Complete::default();
-        complete.add("/usr/bin/curl", "1.1.1.1".parse().unwrap(), 1, 1);
+        let run = complete.register();
+        complete.add(run, "/usr/bin/curl", "1.1.1.1".parse().unwrap(), 1, 1);
         assert_eq!(complete.take(100), None, "not counting");
-        complete.set_active(true);
-        complete.add("/usr/bin/curl", "1.1.1.1".parse().unwrap(), 5, 5);
+        complete.start(run);
+        complete.add(run, "/usr/bin/curl", "1.1.1.1".parse().unwrap(), 5, 5);
         assert_eq!(complete.take(100), None, "the first take marks the start");
-        complete.add("/usr/bin/curl", "1.1.1.1".parse().unwrap(), 300, 30);
-        complete.add("/usr/bin/curl", "::ffff:1.1.1.1".parse().unwrap(), 100, 10);
-        complete.add("/usr/lib/systemd/systemd-resolved", "1.1.1.1".parse().unwrap(), 50, 50);
+        complete.add(run, "/usr/bin/curl", "1.1.1.1".parse().unwrap(), 300, 30);
+        complete.add(run, "/usr/bin/curl", "::ffff:1.1.1.1".parse().unwrap(), 100, 10);
+        complete.add(run, "/usr/lib/systemd/systemd-resolved", "1.1.1.1".parse().unwrap(), 50, 50);
         let traffic = complete.take(102).unwrap();
         assert_eq!((traffic.time, traffic.seconds, traffic.complete), (102, 2, true));
         let flows: Vec<(&str, u64, u64)> = traffic.flows.iter().map(|f| (&*f.program, f.received, f.sent)).collect();
         assert_eq!(flows, [("/usr/bin/curl", 400, 40), ("/usr/lib/systemd/systemd-resolved", 50, 50)]);
         assert_eq!(complete.take(104).unwrap().flows, [], "taken");
+    }
+
+    #[test]
+    fn a_helper_switched_off_and_on_again_counts_only_the_new_run() {
+        let complete = Complete::default();
+        let old = complete.register();
+        complete.start(old);
+        // Switched off: the old helper's output is still being read while a new one starts.
+        complete.stop(old);
+        let new = complete.register();
+        complete.start(old);
+        assert!(!complete.is_active(), "an older run never starts again");
+        complete.start(new);
+        complete.add(old, "/usr/bin/old", "1.1.1.1".parse().unwrap(), 9, 9);
+        complete.stop(old);
+        assert!(complete.is_active(), "the old run ending late does not stop the new one");
+        assert_eq!(complete.take(100), None);
+        complete.add(new, "/usr/bin/new", "1.1.1.1".parse().unwrap(), 1, 2);
+        let traffic = complete.take(102).unwrap();
+        let flows: Vec<(&str, u64, u64)> = traffic.flows.iter().map(|f| (&*f.program, f.received, f.sent)).collect();
+        assert_eq!(flows, [("/usr/bin/new", 1, 2)]);
     }
 }

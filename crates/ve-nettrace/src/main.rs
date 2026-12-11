@@ -25,6 +25,7 @@ use std::time::Duration;
 /// send, its programs could not be attached, and a wrong command line.
 pub const EXIT_NO_EBPF: i32 = 2;
 pub const EXIT_BAD_INPUT: i32 = 3;
+#[cfg(target_os = "linux")]
 pub const EXIT_NOT_ATTACHED: i32 = 4;
 pub const EXIT_USAGE: i32 = 64;
 
