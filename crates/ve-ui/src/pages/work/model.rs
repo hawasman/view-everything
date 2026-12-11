@@ -284,8 +284,15 @@ pub struct Confirm {
 
 impl Confirm {
     pub fn new(check: Check, review: &Review) -> Confirm {
-        let ticked = |path: &std::path::Path| review.proposal.rows.iter().zip(&review.ticked).any(|(r, t)| *t && r.path == path);
-        let go: Vec<_> = check.keep.iter().filter(|r| ticked(&r.path)).collect();
+        let ticked: std::collections::HashSet<&std::path::Path> = review
+            .proposal
+            .rows
+            .iter()
+            .zip(&review.ticked)
+            .filter(|(_, t)| **t)
+            .map(|(r, _)| r.path.as_path())
+            .collect();
+        let go: Vec<_> = check.keep.iter().filter(|r| ticked.contains(r.path.as_path())).collect();
         let bytes = go.iter().map(|r| r.on_disk_size).sum();
         let paths = go.into_iter().map(|r| r.path.clone()).collect();
         Confirm { check, paths, bytes }

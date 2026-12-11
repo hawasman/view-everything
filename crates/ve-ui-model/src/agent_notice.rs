@@ -43,7 +43,7 @@ fn proposal_text(proposal: &Proposal) -> (String, String) {
     (
         "Agent Proposal".to_owned(),
         format!(
-            "The agent \u{201c}{agent}\u{201d} proposes {what}: {reason}. Nothing has moved. Review and apply it with \
+            "The agent \u{201c}{agent}\u{201d} proposes {what}: {reason}. Nothing has moved. Review it on the Work page, or apply it with \
              `ve proposals --apply {id}`, or dismiss it with `ve proposals --dismiss {id}`; unanswered, it lapses in {hours} hours."
         ),
     )

@@ -229,7 +229,7 @@ pub const COLUMNS: &[Column] = &[
         bar: false,
     },
     Column {
-        title: "Copies",
+        title: "Duplicates",
         width: Some(90.0),
         end: true,
         bar: false,

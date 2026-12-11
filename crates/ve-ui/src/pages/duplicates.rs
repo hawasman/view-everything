@@ -159,16 +159,16 @@ fn facts(s: &State) -> Vec<(String, String)> {
     let Some(r) = st.chosen() else { return Vec::new() };
     let mut facts = vec![
         (
-            "Copies".to_owned(),
+            "Duplicates".to_owned(),
             if r.folders {
                 format!(
-                    "{} shared by the two folders, {} copies",
+                    "{} shared by the two folders, {} Duplicates",
                     counted(r.files as u64, "file"),
                     count(r.copies as u64)
                 )
             } else {
                 format!(
-                    "{} copies of {}",
+                    "{} Duplicates of {}",
                     count(r.copies as u64),
                     size(r.wasted / (r.copies as u64 - 1).max(1))
                 )
@@ -178,7 +178,7 @@ fn facts(s: &State) -> Vec<(String, String)> {
         ("Keep".to_owned(), r.sides[st.kept(r)].path.display().to_string()),
     ];
     let others = r.others(st.kept(r)).len();
-    facts.push(("Trash others".to_owned(), copies(others)));
+    facts.push(("Trash others".to_owned(), duplicates_counted(others)));
     facts
 }
 
@@ -192,7 +192,7 @@ fn view(s: &State, cx: &mut Cx<State>, p: &Palette) -> El {
         .gap(theme::GAP)
         .child(widgets::page_title(PAGE.title, p))
         .child(
-            text("Local files of 1 MB or more with the same content. Folders that share copies come first, then single files, by wasted space. The Query filters them; Duplicate Exclusions are in Settings.")
+            text("Local files of 1 MB or more with the same content. Folders that share Duplicates come first, then single files, by wasted space. The Query filters them; Duplicate Exclusions are in Settings.")
                 .key("duplicates/about")
                 .w_full()
                 .wrap()
@@ -300,12 +300,12 @@ fn search_bar(s: &State, p: &Palette) -> El {
         ))
 }
 
-/// "1 copy", "4 copies".
-fn copies(n: usize) -> String {
+/// "1 Duplicate", "4 Duplicates".
+fn duplicates_counted(n: usize) -> String {
     if n == 1 {
-        "1 copy".to_owned()
+        "1 Duplicate".to_owned()
     } else {
-        format!("{} copies", count(n as u64))
+        format!("{} Duplicates", count(n as u64))
     }
 }
 
@@ -321,7 +321,7 @@ fn sides(st: &DuplicatesState, r: &Row, headless: bool, p: &Palette) -> El {
     for (i, side) in r.sides.iter().enumerate() {
         let is_kept = i == kept;
         let what = if r.folders {
-            format!("{} · {}", side.path.display(), copies(side.copies.len()))
+            format!("{} · {}", side.path.display(), duplicates_counted(side.copies.len()))
         } else {
             side.path.display().to_string()
         };
@@ -371,7 +371,7 @@ fn sides(st: &DuplicatesState, r: &Row, headless: bool, p: &Palette) -> El {
         );
     }
     let others = r.others(kept);
-    let trash_words = format!("Trash others ({})", copies(others.len()));
+    let trash_words = format!("Trash others ({})", duplicates_counted(others.len()));
     col()
         .key("duplicates/sides")
         .w_full()
@@ -388,9 +388,9 @@ fn sides(st: &DuplicatesState, r: &Row, headless: bool, p: &Palette) -> El {
                 .center_y()
                 .child(
                     text(if r.folders {
-                        format!("Keep one folder: the other's copies of the {} files go", count(r.files as u64))
+                        format!("Keep one folder: the other's Duplicates of the {} files go", count(r.files as u64))
                     } else {
-                        "Keep one copy: the others go".to_owned()
+                        "Keep one: the other Duplicates go".to_owned()
                     })
                     .font(theme::BODY_STRONG)
                     .color(p.text)

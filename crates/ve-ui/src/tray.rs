@@ -1,6 +1,6 @@
 //! The tray icon (ADR-0012, from spike #84): primary click or Open shows the window, Proposals
 //! shows it on Work (where agents' Proposals wait, counted in its label; a new one also posts a
-//! desktop notification), Launcher opens the Launcher (or closes it when open), Quit quits.
+//! desktop notification, from `host.rs`), Launcher opens the Launcher (or closes it when open), Quit quits.
 //! While a Task the app started is Paused, the menu says so and offers Run anyway.
 //! Built before `App::run` and kept alive for as long as the app runs.
 

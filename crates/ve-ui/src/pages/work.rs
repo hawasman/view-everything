@@ -717,9 +717,9 @@ fn dialog(confirm: &Confirm, window: (f32, f32), p: &Palette) -> El {
         ))
         .child(widgets::button(
             "work/confirm/ok",
-            if confirm.paths.is_empty() { "Apply" } else { ok },
+            ok,
             Kind::Primary,
-            false,
+            confirm.paths.is_empty(),
             p,
             |s: &mut State, _: &mut Tx| apply(s),
         ));
