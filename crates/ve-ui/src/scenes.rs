@@ -41,7 +41,10 @@ pub const SCENES: &[Scene] = &[
         on(s, Page::Cleaner);
         crate::pages::cleaner::scene(s);
     }),
-    ("duplicates", |s| on(s, Page::Duplicates)),
+    ("duplicates", |s| {
+        on(s, Page::Duplicates);
+        crate::pages::duplicates::scene(s);
+    }),
     ("performance", |s| {
         on(s, Page::Performance);
         crate::pages::performance::scene(s);

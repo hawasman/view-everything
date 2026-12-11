@@ -11,8 +11,9 @@ use ve_core::paths::APP_DIR;
 pub use ve_core::paths::load_categories;
 
 /// What `version` a settings file written now carries. Version 1 replaced the `live_helper` and
-/// `start_at_login` booleans with Permission entries.
-pub const VERSION: u32 = 1;
+/// `start_at_login` booleans with Permission entries; version 2 added hidden folders to the
+/// default Duplicate Exclusions.
+pub const VERSION: u32 = 2;
 
 /// User choices that outlive a session, stored as `settings.toml`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -107,24 +108,52 @@ fn default_treemap_depth() -> u8 {
     crate::treemap::DEFAULT_DEPTH
 }
 
+/// The Duplicate Exclusions term naming hidden folders and files: a path part starting with `.`.
+pub const HIDDEN_FOLDERS: &str = "\"*/.*\"";
+
 /// Dependency, build, VCS and package-cache folders: copies there are rarely worth a look.
+const EXCLUDED_FOLDERS: [&str; 13] = [
+    "node_modules",
+    "target",
+    ".venv",
+    "venv",
+    "vendor",
+    ".git",
+    "site-packages",
+    "__pycache__",
+    ".cargo/registry",
+    ".npm",
+    ".pnpm-store",
+    ".gradle",
+    ".m2",
+];
+
+/// The default Duplicate Exclusions before version 2: [`EXCLUDED_FOLDERS`] alone.
+fn folders_only_exclusions() -> String {
+    EXCLUDED_FOLDERS
+        .iter()
+        .map(|f| format!("\"*/{f}/*\""))
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+/// [`EXCLUDED_FOLDERS`] and hidden folders ([`HIDDEN_FOLDERS`]).
 pub fn default_duplicate_exclusions() -> String {
-    const FOLDERS: [&str; 13] = [
-        "node_modules",
-        "target",
-        ".venv",
-        "venv",
-        "vendor",
-        ".git",
-        "site-packages",
-        "__pycache__",
-        ".cargo/registry",
-        ".npm",
-        ".pnpm-store",
-        ".gradle",
-        ".m2",
-    ];
-    FOLDERS.iter().map(|f| format!("\"*/{f}/*\"")).collect::<Vec<_>>().join("|")
+    format!("{}|{HIDDEN_FOLDERS}", folders_only_exclusions())
+}
+
+/// `exclusions` without the [`HIDDEN_FOLDERS`] term, for the Duplicates page's "Show hidden": the
+/// user's other terms stay. Text without the term is returned as it is.
+pub fn exclusions_showing_hidden(exclusions: &str) -> String {
+    let terms: Vec<&str> = exclusions.split('|').collect();
+    if !terms.iter().any(|t| t.trim() == HIDDEN_FOLDERS) {
+        return exclusions.to_owned();
+    }
+    terms
+        .into_iter()
+        .filter(|t| t.trim() != HIDDEN_FOLDERS)
+        .collect::<Vec<_>>()
+        .join("|")
 }
 
 fn default_true() -> bool {
@@ -208,15 +237,19 @@ impl Settings {
             start_at_login: bool,
         }
         let mut settings: Settings = toml::from_str(text)?;
-        if settings.version < VERSION {
+        if settings.version < 1 {
             let before: Before = toml::from_str(text)?;
             for (kind, on) in [(Kind::LiveHelper, before.live_helper), (Kind::StartAtLogin, before.start_at_login)] {
                 if on && !settings.has(kind) {
                     settings.permissions.push(Permission::of(kind, None));
                 }
             }
-            settings.version = VERSION;
         }
+        // Hidden folders join the default Duplicate Exclusions; a list the user wrote stays theirs.
+        if settings.version < 2 && settings.duplicate_exclusions == folders_only_exclusions() {
+            settings.duplicate_exclusions = default_duplicate_exclusions();
+        }
+        settings.version = VERSION;
         Ok(settings)
     }
 
@@ -541,7 +574,7 @@ mod tests {
             granted_before(Kind::StartAtLogin, "view-everything"),
         ];
         assert_eq!(s.permissions, expected);
-        assert_eq!(s.version, 1);
+        assert_eq!(s.version, VERSION);
         assert!(s.keep_in_tray);
         // Saved, the file holds the entries and no booleans; read again, nothing is added.
         let saved = toml::to_string_pretty(&s).unwrap();
@@ -555,6 +588,29 @@ mod tests {
     fn a_revoked_permission_stays_revoked_even_beside_a_stray_old_boolean() {
         let s = Settings::from_toml("version = 1\nlive_helper = true\n").unwrap();
         assert!(s.permissions.is_empty());
+    }
+
+    #[test]
+    fn the_old_default_exclusions_gain_hidden_folders_and_a_users_own_list_stays() {
+        let old_default = format!("version = 1\nduplicate_exclusions = '{}'\n", folders_only_exclusions());
+        let s = Settings::from_toml(&old_default).unwrap();
+        assert_eq!(s.duplicate_exclusions, default_duplicate_exclusions());
+        assert_eq!(s.version, VERSION);
+        let own = "version = 1\nduplicate_exclusions = '\"*/Backups/*\"'\n";
+        assert_eq!(Settings::from_toml(own).unwrap().duplicate_exclusions, "\"*/Backups/*\"");
+        // A version-2 file that took hidden folders out keeps them out.
+        let v2 = format!("version = 2\nduplicate_exclusions = '{}'\n", folders_only_exclusions());
+        assert_eq!(Settings::from_toml(&v2).unwrap().duplicate_exclusions, folders_only_exclusions());
+    }
+
+    #[test]
+    fn showing_hidden_drops_only_the_hidden_folders_term() {
+        assert_eq!(
+            exclusions_showing_hidden(&default_duplicate_exclusions()),
+            folders_only_exclusions()
+        );
+        assert_eq!(exclusions_showing_hidden("\"*/Backups/*\""), "\"*/Backups/*\"");
+        assert_eq!(exclusions_showing_hidden("\"*/.*\" | ext:iso"), " ext:iso");
     }
 
     #[test]

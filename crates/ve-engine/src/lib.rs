@@ -6,6 +6,7 @@ pub mod agents;
 pub mod apps;
 mod busy;
 pub mod cleaner;
+pub mod duplicates_grouped;
 pub mod format;
 pub mod launch;
 mod live;
