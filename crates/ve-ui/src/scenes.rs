@@ -38,6 +38,11 @@ pub const SCENES: &[Scene] = &[
     ("apps", |s| on(s, Page::Apps)),
     ("work", |s| on(s, Page::Work)),
     ("settings", |s| on(s, Page::Settings)),
+    // The shared table over 200,000 rows (#88), under Browse's body until Browse lists Entries.
+    ("table", |s| {
+        on(s, Page::Browse);
+        s.table_demo = Some(crate::table::demo::table(crate::table::demo::ROWS));
+    }),
     ("syncing", |s| {
         on(s, Page::Overview);
         s.reading.stage = Stage::Syncing {

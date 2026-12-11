@@ -10,12 +10,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod commands;
+mod hooks;
 mod host;
 mod keys;
 mod pages;
 mod scenes;
 mod shell;
 mod state;
+mod table;
 // The tokens and parts every page draws with; pages that later Waves add use the rest.
 #[allow(dead_code)]
 mod theme;
@@ -70,6 +72,8 @@ fn main() {
 
     let spec = AppSpec {
         scenes: scenes::SCENES,
+        setup: Some(hooks::setup),
+        poll: Some(hooks::poll),
         ..AppSpec::new(ve_ui_model::APP_NAME, theme::WINDOW, State::default, shell::view)
     };
     let mut app = App::new(spec)
