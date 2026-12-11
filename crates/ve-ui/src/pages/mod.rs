@@ -18,7 +18,7 @@ mod network;
 pub mod overview;
 pub mod performance;
 pub mod settings;
-mod work;
+pub mod work;
 
 /// A page as the shell knows it.
 pub struct PageDef {

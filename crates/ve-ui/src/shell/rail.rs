@@ -89,21 +89,22 @@ fn nav(def: &'static PageDef, s: &State, p: &Palette) -> El {
     if chosen { r.fill(p.active) } else { r }
 }
 
-/// The Work block: Tasks and Locations as one button that opens Work.
+/// The Work block: Tasks (Paused ones counted apart), Locations, and the Proposals waiting, as
+/// one button that opens Work.
 fn work_block(s: &State, p: &Palette) -> El {
     let snap = &s.reading;
-    let tasks = match snap.tasks_running {
-        0 => "No Tasks running".to_owned(),
-        1 => "1 Task running".to_owned(),
-        n => format!("{n} Tasks running"),
-    };
+    let work = &s.work.snap;
+    // The Work page's reading counts Paused Tasks; the Engine's reading may be newer.
+    let paused = work.paused().min(snap.tasks_running);
+    let tasks = crate::pages::work::rail_tasks(snap.tasks_running, paused);
     let locations = match (snap.locations, snap.offline) {
         (1, 0) => "1 Location".to_owned(),
         (n, 0) => format!("{n} Locations"),
         (n, off) => format!("{n} Locations, {off} Offline"),
     };
+    let waiting = work.pending().count();
     let chosen = s.page == Page::Work;
-    col()
+    let mut block = col()
         .key("rail/work")
         .role("tab")
         .label("Work")
@@ -123,6 +124,20 @@ fn work_block(s: &State, p: &Palette) -> El {
                 .child(text("Work").font(theme::BODY_STRONG).color(p.text).grow(1.0))
                 .children(chord_hint(Page::Work, p)),
         )
-        .child(text(tasks.as_str()).font(theme::SMALL).color(p.muted))
-        .child(text(locations.as_str()).font(theme::SMALL).color(p.muted))
+        .child(
+            text(tasks.as_str())
+                .key("rail/work/tasks")
+                .font(theme::SMALL)
+                .color(if paused > 0 { p.warning } else { p.muted }),
+        )
+        .child(text(locations.as_str()).font(theme::SMALL).color(p.muted));
+    if waiting > 0 {
+        let words = if waiting == 1 {
+            "1 Proposal waiting".to_owned()
+        } else {
+            format!("{waiting} Proposals waiting")
+        };
+        block = block.child(text(words).key("rail/work/proposals").font(theme::SMALL).color(p.warning));
+    }
+    block
 }

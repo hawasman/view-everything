@@ -1,13 +1,17 @@
-//! The tray icon (ADR-0012, from spike #84): primary click or Open shows the window, Launcher
-//! opens the Launcher (or closes it when open), Quit quits.
+//! The tray icon (ADR-0012, from spike #84): primary click or Open shows the window, Proposals
+//! shows it on Work (where agents' Proposals wait; a new one also posts a desktop notification),
+//! Launcher opens the Launcher (or closes it when open), Quit quits.
 //! Built before `App::run` and kept alive for as long as the app runs.
 
 use rune::{AppHandle, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
+
+use ve_engine::ui::{Command, Page};
 
 use crate::launcher::{self, Launcher};
 use crate::state::State;
 
 const OPEN: &str = "open";
+const PROPOSALS: &str = "proposals";
 const LAUNCHER: &str = "launcher";
 const QUIT: &str = "quit";
 
@@ -16,6 +20,11 @@ fn menu() -> Vec<TrayItem> {
         TrayItem::Action {
             id: OPEN.into(),
             label: "Open View Everything".into(),
+            enabled: true,
+        },
+        TrayItem::Action {
+            id: PROPOSALS.into(),
+            label: "Proposals".into(),
             enabled: true,
         },
         TrayItem::Action {
@@ -52,6 +61,12 @@ fn on_event(event: TrayEvent, app: &AppHandle<State>, launcher: &AppHandle<Launc
         TrayEvent::Activate { token: Some(token) } => app.activate(token),
         TrayEvent::Activate { token: None } => app.open(),
         TrayEvent::Menu(id) if id == OPEN => app.open(),
+        TrayEvent::Menu(id) if id == PROPOSALS => {
+            app.update(|s, _| {
+                let _ = crate::commands::run(s, Command::Open(Page::Work));
+            });
+            app.open();
+        }
         TrayEvent::Menu(id) if id == LAUNCHER => launcher::toggle(launcher),
         TrayEvent::Menu(id) if id == QUIT => app.quit(),
         _ => {}
