@@ -7829,6 +7829,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "spike-treemap"
+version = "0.3.0-rc.1"
+dependencies = [
+ "rune",
+ "ve-core",
+ "ve-engine",
+ "ve-ui-model",
+]
+
+[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
