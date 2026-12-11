@@ -214,7 +214,9 @@ mod tests {
         )
         .unwrap();
         let by_path = dir.join("tool.desktop");
-        std::fs::write(&by_path, "[Desktop Entry]\nIcon=/opt/tool/icon.png\n").unwrap();
+        // Absolute on every platform (`/opt/...` is not on Windows).
+        let icon_file = dir.join("icon.png");
+        std::fs::write(&by_path, format!("[Desktop Entry]\nIcon={}\n", icon_file.display())).unwrap();
         let none = dir.join("bare.desktop");
         std::fs::write(&none, "[Desktop Entry]\nExec=bare\n").unwrap();
         let map = CategoryMap::builtin();
@@ -230,7 +232,7 @@ mod tests {
         assert_eq!(
             of(&program(Launch::DesktopEntry(by_path)), &map),
             Source::File {
-                path: "/opt/tool/icon.png".into(),
+                path: icon_file,
                 fallback
             }
         );
