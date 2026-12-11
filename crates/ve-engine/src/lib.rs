@@ -324,6 +324,16 @@ impl Engine {
         let _ = commands.send(Command::SetLiveHelper(live_helper));
         let _ = queries.send(String::new());
         let perf = perf(shared.repaint.clone());
+        // The Timeline on disk sits beside the Index (ADR-0019); an hour of it takes a few
+        // hundred milliseconds to read, so it loads beside the launch.
+        if let Some(dir) = shared.timeline_dir() {
+            let store = perf.store();
+            store.attach_disk(dir, perf::CAP);
+            thread::Builder::new()
+                .name("ve-timeline".into())
+                .spawn(move || store.load_disk())
+                .expect("spawn timeline thread");
+        }
         // App-started Tasks pause while the samples say the machine is busy.
         busy::start(&perf.store(), shared.tasks.clone());
         Engine {
@@ -426,6 +436,8 @@ impl Engine {
     /// Saves the Index and stops. If a sync is still running, the Index as filled so far is
     /// saved without waiting for it: the next launch's Catch-up completes it.
     pub fn shutdown(&self) {
+        // The Timeline's unwritten seconds, before a save that can take seconds.
+        self.perf.flush();
         if self.is_busy() {
             if let Some(path) = &self.shared.index_path {
                 let _saving = self.shared.saving.lock();
@@ -1199,6 +1211,11 @@ impl Shared {
     /// The folder of Snapshots, beside the Index.
     pub fn snapshots_dir(&self) -> Option<PathBuf> {
         Some(self.index_path.as_ref()?.with_file_name(SNAPSHOTS))
+    }
+
+    /// The Timeline's folder (ADR-0019), beside the Index.
+    pub fn timeline_dir(&self) -> Option<PathBuf> {
+        Some(self.index_path.as_ref()?.with_file_name("timeline"))
     }
 
     /// The cache of file hashes, beside the Index.

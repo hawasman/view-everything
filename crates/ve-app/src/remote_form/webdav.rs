@@ -1,11 +1,12 @@
 //! The WebDAV tab of the Remote dialog.
 
-use super::{Field, RemoteForm, secret_hint, set};
+use super::{Field, RemoteForm, secret_hint, set, value};
 use crate::settings_page::SettingsPage;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
-use ve_core::{Remote, WebdavRemote};
+use ve_core::Remote;
+use ve_ui_model::remote_form::{Shown, WebdavFields};
 
 pub(super) struct WebdavForm {
     url: Entity<InputState>,
@@ -24,11 +25,11 @@ impl WebdavForm {
 
 impl RemoteForm for WebdavForm {
     fn title(&self) -> &'static str {
-        "WebDAV"
+        WebdavFields::TITLE
     }
 
     fn note(&self) -> &'static str {
-        "Basic auth: prefer https"
+        WebdavFields::NOTE
     }
 
     fn inputs(&self) -> Vec<&Entity<InputState>> {
@@ -40,27 +41,23 @@ impl RemoteForm for WebdavForm {
     }
 
     fn fill(&self, remote: &Remote, window: &mut Window, cx: &mut App) -> bool {
-        let Remote::Webdav(remote) = remote else { return false };
-        set(&self.url, &remote.url, window, cx);
-        set(&self.user, &remote.user, window, cx);
+        let Some(Shown { fields: f, secret_kept }) = WebdavFields::show(remote) else {
+            return false;
+        };
+        set(&self.url, &f.url, window, cx);
+        set(&self.user, &f.user, window, cx);
         set(&self.password, "", window, cx);
-        secret_hint(&self.password, !remote.user.is_empty(), window, cx);
+        secret_hint(&self.password, secret_kept, window, cx);
         true
     }
 
-    /// The password of the Remote being edited stays when none is typed and the server and user
-    /// are unchanged.
     fn read(&self, editing: Option<&Remote>, cx: &App) -> Result<(Remote, Option<String>), String> {
-        let text = |i: &Entity<InputState>| i.read(cx).value().trim().to_owned();
-        let remote = WebdavRemote::new(&text(&self.url), &text(&self.user))?;
-        let password = self.password.read(cx).value().to_string();
-        // The stored password is only for the server and user it was typed for.
-        let kept = matches!(editing, Some(Remote::Webdav(old)) if !old.user.is_empty() && *old == remote);
-        if password.is_empty() && !remote.user.is_empty() && !kept {
-            return Err("Enter the password for this user".into());
+        WebdavFields {
+            url: value(&self.url, cx),
+            user: value(&self.user, cx),
+            password: value(&self.password, cx),
         }
-        let password = Some(password).filter(|p| !p.is_empty() && !remote.user.is_empty());
-        Ok((Remote::Webdav(remote), password))
+        .read(editing)
     }
 
     fn body(&self, field: &Field<'_>, _page: &Entity<SettingsPage>, _cx: &App) -> Div {

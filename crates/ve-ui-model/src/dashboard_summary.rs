@@ -378,7 +378,7 @@ pub struct Answer {
     pub severity: Option<f32>,
     pub text: String,
     /// What its Module page shows in the Inspector when the line is followed.
-    pub inspect: Option<crate::inspector::Inspected>,
+    pub inspect: Option<crate::inspected::Inspected>,
 }
 
 /// The fullest Location with a known capacity: identity, name, used and total bytes.
@@ -441,8 +441,8 @@ pub fn disk_answer(fullest: Option<Fullest>, cleanable: Option<Cleanable>, owner
         parts.push(format!("{} the largest Owner at {}", o.name, crate::format::size(o.size)));
     }
     let inspect = match (owner, &fullest) {
-        (Some(o), _) => Some(crate::inspector::Inspected::Entry(o.root)),
-        (None, Some(f)) => Some(crate::inspector::Inspected::Location(f.identity.to_owned())),
+        (Some(o), _) => Some(crate::inspected::Inspected::Entry(o.root)),
+        (None, Some(f)) => Some(crate::inspected::Inspected::Location(f.identity.to_owned())),
         (None, None) => None,
     };
     Answer {
@@ -488,7 +488,7 @@ pub fn slowing_answer(perf: &ve_engine::perf::Summary) -> Answer {
         question: Question::Slowing,
         severity,
         text: format!("{subsystems} in the last hour · {process}"),
-        inspect: perf.top.as_ref().map(|t| crate::inspector::Inspected::Process(t.id)),
+        inspect: perf.top.as_ref().map(|t| crate::inspected::Inspected::Process(t.id)),
     }
 }
 
@@ -579,7 +579,7 @@ pub fn talking_answer(net: &ve_engine::net::Summary, talker: Option<Talker>) -> 
         question: Question::Talking,
         severity: Some(severity),
         text,
-        inspect: inspect.map(crate::inspector::Inspected::Process),
+        inspect: inspect.map(crate::inspected::Inspected::Process),
     }
 }
 
@@ -884,7 +884,7 @@ mod tests {
             answers[1].text,
             "nvme0n1p2 is 87% full · 4.00 KB can be cleaned up across 2 Cleanables"
         );
-        assert_eq!(answers[1].inspect, Some(crate::inspector::Inspected::Location("uuid:1".into())));
+        assert_eq!(answers[1].inspect, Some(crate::inspected::Inspected::Location("uuid:1".into())));
         // The administrator share only when there is one; a largest Owner is what the line inspects.
         let owner = OwnerRow {
             name: "Steam".into(),
@@ -902,7 +902,7 @@ mod tests {
             disk.text,
             "4.00 KB can be cleaned up across 1 Cleanable; 1.00 KB of it needs administrator · Steam the largest Owner at 2.00 KB"
         );
-        assert_eq!(disk.inspect, Some(crate::inspector::Inspected::Entry(EntryId(5))));
+        assert_eq!(disk.inspect, Some(crate::inspected::Inspected::Entry(EntryId(5))));
         // No capacity known: nothing to judge how full the disk is by.
         assert_eq!(disk.severity, None);
         // The busier subsystem leads, then the busiest process, which the line inspects.
@@ -912,7 +912,7 @@ mod tests {
         );
         assert_eq!(
             answers[0].inspect,
-            Some(crate::inspector::Inspected::Process(ve_engine::perf::ProcessId {
+            Some(crate::inspected::Inspected::Process(ve_engine::perf::ProcessId {
                 pid: 7,
                 start: 3
             }))
@@ -944,7 +944,7 @@ mod tests {
             "{}",
             answers[0].text
         );
-        assert_eq!(answers[0].inspect, Some(crate::inspector::Inspected::Process(browser)));
+        assert_eq!(answers[0].inspect, Some(crate::inspected::Inspected::Process(browser)));
     }
 
     #[test]
@@ -967,7 +967,7 @@ mod tests {
         };
         let answer = talking_answer(&hour, Some(holder.clone()));
         assert!(answer.text.ends_with("· rsync moved the most over TCP, 3.00 MB"), "{}", answer.text);
-        assert_eq!(answer.inspect, Some(crate::inspector::Inspected::Process(rsync)));
+        assert_eq!(answer.inspect, Some(crate::inspected::Inspected::Process(rsync)));
 
         // Where nothing moved over TCP, the holder of the most connections is named instead.
         hour.processes = Some(vec![traffic(30, "rsync", 0, 0)]);

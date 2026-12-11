@@ -6,6 +6,15 @@ use crate::settings::Settings;
 use ve_engine::{Phase, Shared};
 use ve_scan::VolumeInfo;
 
+/// A Volume's label, or its mount point when it has none (a device path is no name).
+pub fn volume_name(v: &VolumeInfo) -> String {
+    if v.label.is_empty() || v.label.starts_with("/dev/") {
+        v.mount.display().to_string()
+    } else {
+        v.label.clone()
+    }
+}
+
 /// What is known about one Location, enough to say how it is doing.
 #[derive(Clone, Debug)]
 pub struct Facts {
@@ -117,7 +126,7 @@ pub fn rows(shared: &Shared, mounted: &[VolumeInfo], settings: &Settings, now: i
             let info = mounted.iter().find(|m| m.identity == v.identity);
             let name = match (v.remote_display_name(), info) {
                 (Some(name), _) => name,
-                (None, Some(m)) => crate::app::volume_name(m),
+                (None, Some(m)) => volume_name(m),
                 (None, None) => v.mount.display().to_string(),
             };
             let cause = format!("volume {}", v.mount.display());

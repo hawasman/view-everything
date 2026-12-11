@@ -76,7 +76,7 @@ fn post(title: &str, body: &str) -> Result<(), String> {
     let body = body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let connection = zbus::blocking::Connection::session().map_err(|e| e.to_string())?;
     // Ties the notification to the app's desktop file, so the desktop shows its name and icon.
-    let hints = HashMap::from([("desktop-entry", Value::from(crate::app::APP_ID))]);
+    let hints = HashMap::from([("desktop-entry", Value::from(crate::APP_ID))]);
     connection
         .call_method(
             Some("org.freedesktop.Notifications"),
@@ -84,7 +84,7 @@ fn post(title: &str, body: &str) -> Result<(), String> {
             Some("org.freedesktop.Notifications"),
             "Notify",
             &(
-                crate::app::APP_NAME,
+                crate::APP_NAME,
                 0u32,
                 "view-everything",
                 title,
