@@ -67,9 +67,7 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Whether a modal dialog or menu is open: the ones `ve ui status` lists, and Settings' Remote.
 fn modal_open(s: &State) -> bool {
-    s.actions.is_open()
-        || !commands::open_dialogs(s).is_empty()
-        || s.settings.remote.open
+    s.actions.is_open() || !commands::open_dialogs(s).is_empty() || s.settings.remote.open
 }
 
 #[cfg(test)]
