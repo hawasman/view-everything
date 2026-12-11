@@ -84,6 +84,8 @@ impl Facts {
 pub struct Menu {
     pub at: PointerPress,
     pub facts: Facts,
+    /// Opened on Browse's lists, whose keys run some of its rows: the rows name them (#151).
+    pub keys: bool,
 }
 
 /// What a menu row does.
@@ -110,6 +112,19 @@ enum Line {
 }
 
 impl Menu {
+    /// The key that does what `act` does on the list the menu came from, if one does: Enter
+    /// opens a file and zooms into a folder (the last clicked), Delete asks to Trash.
+    fn shortcut(&self, act: Act) -> Option<&'static str> {
+        let is_folder = self.facts.folder == self.facts.last;
+        match act {
+            _ if !self.keys => None,
+            Act::Open if !is_folder && self.facts.ids.len() == 1 => Some("Enter"),
+            Act::ZoomIn if is_folder => Some("Enter"),
+            Act::Trash => Some("Delete"),
+            _ => None,
+        }
+    }
+
     fn lines(&self) -> Vec<Line> {
         let f = &self.facts;
         let many = f.ids.len() > 1;
@@ -174,7 +189,7 @@ impl Menu {
             .border(1.0, p.border);
         for (i, line) in self.lines().into_iter().enumerate() {
             menu = menu.child(match line {
-                Line::Item(label, act, disabled) => item(i, label, act, disabled, p),
+                Line::Item(label, act, disabled) => item(i, label, act, disabled, self.shortcut(act), p),
                 Line::Why(words) => row()
                     .h(ITEM_H)
                     .px(theme::INNER)
@@ -192,8 +207,8 @@ impl Menu {
     }
 }
 
-fn item(i: usize, label: &'static str, act: Act, disabled: bool, p: &Palette) -> El {
-    let r = row()
+fn item(i: usize, label: &'static str, act: Act, disabled: bool, shortcut: Option<&'static str>, p: &Palette) -> El {
+    let mut r = row()
         .key(format!("actions/menu/{i}"))
         .role("menuitem")
         .label(label)
@@ -202,7 +217,16 @@ fn item(i: usize, label: &'static str, act: Act, disabled: bool, p: &Palette) ->
         .center_y()
         .radius(theme::RADIUS_CHIP)
         .fill(Color::TRANSPARENT)
-        .child(text(label).font(theme::BODY).color(if disabled { p.muted } else { p.text }));
+        .child(
+            text(label)
+                .font(theme::BODY)
+                .color(if disabled { p.muted } else { p.text })
+                .grow(1.0)
+                .min_w(0.0),
+        );
+    if let Some(key) = shortcut {
+        r = r.child(text(key).font(theme::SMALL).color(p.muted).a11y_hidden());
+    }
     if disabled {
         r.disabled(true)
     } else {
@@ -286,6 +310,7 @@ mod tests {
                 blocker: blocker.map(str::to_owned),
                 ids,
             },
+            keys: true,
         }
     }
 
@@ -298,6 +323,20 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn browse_menu_names_the_keys_that_run_its_rows() {
+        let mut m = menu(1, true, None);
+        // `folder == last`: a folder, which Enter zooms into.
+        assert_eq!(m.shortcut(Act::ZoomIn), Some("Enter"));
+        assert_eq!(m.shortcut(Act::Open), None);
+        assert_eq!(m.shortcut(Act::Trash), Some("Delete"));
+        m.facts.folder = EntryId(99);
+        assert_eq!(m.shortcut(Act::Open), Some("Enter"));
+        assert_eq!(m.shortcut(Act::ZoomIn), None);
+        m.keys = false;
+        assert_eq!(m.shortcut(Act::Trash), None);
     }
 
     #[test]

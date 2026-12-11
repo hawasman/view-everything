@@ -412,6 +412,11 @@ impl Rows for CleanRows {
         })
     }
 
+    /// A step reads in full: the whole path or the exact command, wrapped (#153).
+    fn wraps(&self, id: u32) -> bool {
+        self.step(id).is_some()
+    }
+
     /// A Cleanable by its key, a step by its Cleanable and place: an open row keeps its
     /// selection and place.
     fn same(&self, id: u32) -> u64 {

@@ -64,7 +64,8 @@ view are built; there is no pager.
   `bar(id)` (0 to 1, for a column with `bar`), `sorted(col, descending)` (every id in order; runs
   on a thread of its own), `inspect(id)` (what the Inspector shows) and, for rows that change in
   place, `same(id)` (what the row stands for across readings: a Process by PID and start time;
-  the id by default). Ids are `0..len` and stable: a sort reorders positions, never ids.
+  the id by default) and `wraps(id)` (a row drawn as one line of text across the whole row,
+  wrapped to its full text and as tall as it needs: a Cleaner step). Ids are `0..len` and stable: a sort reorders positions, never ids.
 - **Columns:** a `&'static [table::Column]`: `title`, `width` (`None` takes the space left),
   `end` (numbers at the cell's end) and `bar` (needs a `width`).
 - **State:** `Table::new(key, columns, rows)` in the page's state (`key` prefixes every key the
@@ -95,7 +96,7 @@ view are built; there is no pager.
   for a right-click (the row is selected first unless it was; `at` is in window points, for a
   context menu), `activate(s, id, tx)` for a double-click or Enter on the cursor's row, and
   `toggle(s, id)` for a tree: with `Rows::lead(id)` returning `Some(Lead { depth, open })` the
-  Name cell is indented and a folder gets a chevron (keyed `KEY/toggle/{id}`) that runs it, as
+  Name cell is indented (a full step for the first three levels, a quarter step past them) and a folder gets a chevron (keyed `KEY/toggle/{id}`) that runs it, as
   Right (closed) and Left (open) do on the cursor's row. A page that builds a new `Table` for the
   same key drops its rows' memos (`tx.invalidate_memos_by_prefix("KEY/m")`): they are keyed by
   position.

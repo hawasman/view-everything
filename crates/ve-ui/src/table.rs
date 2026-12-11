@@ -87,6 +87,12 @@ pub trait Rows: Send + Sync + 'static {
     fn lead(&self, _id: u32) -> Option<Lead> {
         None
     }
+    /// Whether row `id` is a line of text across the whole row rather than cells: its first cell
+    /// takes every column's room and wraps to its full text, the row as tall as it needs (a
+    /// Cleaner step, #153). Its other cells are not drawn.
+    fn wraps(&self, _id: u32) -> bool {
+        false
+    }
     /// What row `id` stands for across [`Table::set_rows`]: rows of the old and the new rows with
     /// the same value are the same thing (a Process by PID and start time), so its selection and
     /// place carry over. By default the id itself.
@@ -746,10 +752,14 @@ fn build_row(t: &Table, pos: usize, get_mut: GetMut, p: &Palette) -> El {
     // A row rebuilds only when what it shows changes; its text has a memo of its own on the id,
     // so a selection or cursor change keeps it shaped.
     memo(t.memo_key(pos), (id, t.generation, selected, cursor, p.dark), || {
-        let mut r = row()
-            .key(t.row_key(pos))
-            .w_full()
-            .h(theme::ROW_H)
+        let r = row().key(t.row_key(pos)).w_full();
+        // A wrapping row grows past the row height; the rows' growth measures it.
+        let r = if t.rows.wraps(id) {
+            r.min_h(theme::ROW_H).py(theme::INNER)
+        } else {
+            r.h(theme::ROW_H)
+        };
+        let mut r = r
             .px(theme::GAP)
             .gap(theme::GAP)
             .center_y()
@@ -789,6 +799,14 @@ fn row_cells(t: &Table, pos: usize, id: u32, p: &Palette) -> El {
         return cells;
     }
     t.budget.set(left - cost);
+    if t.rows.wraps(id) {
+        let words = text(t.rows.cell(id, 0).into_owned()).font(theme::BODY).color(p.text).wrap();
+        let words = match t.rows.lead(id) {
+            Some(lead) => lead_cell(format!("{}/toggle/{id}", t.key), lead, id, t.hooks.toggle, words, p),
+            None => words.grow(1.0).min_w(0.0),
+        };
+        return cells.child(words.grow(1.0).min_w(0.0));
+    }
     t.columns.iter().enumerate().fold(cells, |cells, (i, c)| {
         let words = text(t.rows.cell(id, i).into_owned())
             .font(theme::BODY)
@@ -822,6 +840,13 @@ fn row_cells(t: &Table, pos: usize, id: u32, p: &Palette) -> El {
 /// Steps a tree row's Name is indented by, per level of depth.
 const INDENT: f32 = 16.0;
 
+/// How far a row `depth` levels deep is indented: [`INDENT`] a level for the first three, then a
+/// quarter of that a level, at most twelve more, so a deep row keeps room for its name (#152).
+fn indent(depth: u16) -> f32 {
+    let d = f32::from(depth);
+    INDENT * d.min(3.0) + INDENT / 4.0 * (d - 3.0).clamp(0.0, 12.0)
+}
+
 /// A tree row's Name cell: indented by its depth, a chevron for a folder (pressing it runs
 /// `toggle`), then the name.
 fn lead_cell(key: String, lead: Lead, id: u32, toggle: Option<fn(&mut State, u32)>, words: El, p: &Palette) -> El {
@@ -846,10 +871,12 @@ fn lead_cell(key: String, lead: Lead, id: u32, toggle: Option<fn(&mut State, u32
         .min_w(0.0)
         .h_full()
         .center_y()
-        .pl(f32::from(lead.depth) * INDENT)
+        .pl(indent(lead.depth))
         .gap(theme::TIGHT)
         .child(chevron)
-        .child(words.shrink())
+        // The name takes the room the indent and chevron leave; with only `shrink` its basis
+        // went to nothing and deep rows showed no name (#152).
+        .child(words.grow(1.0).min_w(0.0))
 }
 
 /// `n` with thousands separators.

@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use rune::{Cx, El, PointerPress, Tx, col, el, row};
+use rune::{Cx, El, Key, KeyEvent, PointerPress, Tx, col, el, row};
 use ve_core::EntryId;
 use ve_engine::ui::Page;
 use ve_engine::view::{self, View};
@@ -196,6 +196,12 @@ fn menu(s: &mut State, in_tree: bool, id: u32, at: PointerPress) {
     let Some(last) = entry_of(s, in_tree, id) else { return };
     let ids = selected_entries(s, in_tree);
     actions::open_menu(s, ids, last, at);
+}
+
+/// Delete on a list: the Trash confirmation of the shown list's selection.
+fn trash_selection(s: &mut State) {
+    let ids = selected_entries(s, s.browse.show_tree);
+    actions::ask_trash(s, ids);
 }
 
 /// A double-click or Enter: a folder zooms the Query into it; a file opens.
@@ -513,19 +519,41 @@ fn view(s: &State, cx: &mut Cx<State>, p: &Palette) -> El {
             .key("browse/capped")
         });
     // The lists over the Categories; beside them the Filters column (when open) and the Treemap.
-    // The lists take two thirds of what is left beyond each side's least width (the tree's Name
-    // needs it); the Treemap re-lays out as Filters opens and closes.
+    // The lists take two thirds of what is left beyond each side's least width; the tree keeps
+    // room for its Name at every depth (#152). The Treemap re-lays out as Filters opens and closes.
+    let comparing = b.compare.result.is_some();
+    let tree_min = match (b.show_tree, comparing) {
+        (false, _) => 0.0,
+        (true, false) => rows::tree_min_w(rows::TREE_COLUMNS),
+        (true, true) => rows::tree_min_w(rows::TREE_COLUMNS_CHANGE),
+    };
     let lists = col()
         .key("browse/lists-column")
         .w(0.0)
         // The Change column needs more room still.
-        .grow(if b.compare.result.is_some() { 3.0 } else { 2.0 })
-        .min_w(categories::MIN_W)
+        .grow(if comparing { 3.0 } else { 2.0 })
+        .min_w(categories::MIN_W.max(tree_min))
         .h_full()
         .gap(theme::INNER)
         .children(empty)
         .children(capped)
-        .child(col().key("browse/list").w_full().grow(1.0).min_h(0.0).child(list))
+        .child(
+            col()
+                .key("browse/list")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                // Delete, which the table leaves, moves the selection to the Trash through the
+                // shared confirmation, as the context menu's Move to Trash… does (#151).
+                .on_key(|s: &mut State, ev: &KeyEvent, _: &mut Tx| {
+                    if ev.key != Key::Delete || ev.mods.cmd || ev.mods.alt {
+                        return false;
+                    }
+                    trash_selection(s);
+                    true
+                })
+                .child(list),
+        )
         .child(categories::view(s, p));
     let open = b.filters.open;
     let side = row()

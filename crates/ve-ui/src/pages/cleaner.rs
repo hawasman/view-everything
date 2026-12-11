@@ -1024,15 +1024,28 @@ fn clean(s: &mut State, admin: bool) {
     }
 }
 
+/// The On-disk Size of the Plan's Cleanables a Clean removed, to set against the Cleanup Plan's
+/// total (#153). A command rule's space is not counted: its command reports what it did.
+fn freed(st: &CleanerState, outcome: &Outcome, admin: bool) -> u64 {
+    let removed: HashSet<&std::path::Path> = outcome.removed.iter().map(PathBuf::as_path).collect();
+    let counts = |c: &&Cleanable| removed.contains(c.path.as_path());
+    if admin {
+        st.admin_plan().filter(counts).map(|c| c.on_disk).sum()
+    } else {
+        st.plan().filter(counts).map(|c| c.on_disk).sum()
+    }
+}
+
 /// What a Clean did: its line, the commands' output, and the Plan emptied of what it covered.
 fn finished(s: &mut State, outcome: Outcome, admin: bool, tx: &mut Tx) {
     let st = &mut s.cleaner;
+    let freed = size(freed(st, &outcome, admin));
     let removed = counted(outcome.removed.len() as u64, "Cleanable");
     if admin {
         let ok = outcome.skipped.is_empty();
         st.outcome = Some((
             format!(
-                "Permanently removed {removed} with admin rights; {} not removed (listed under Admin only).",
+                "Permanently removed {removed} with admin rights, freeing {freed}; {} not removed (listed under Admin only).",
                 count(outcome.skipped.len() as u64)
             ),
             ok,
@@ -1041,7 +1054,7 @@ fn finished(s: &mut State, outcome: Outcome, admin: bool, tx: &mut Tx) {
         st.admin_report = outcome.skipped;
     } else {
         let failed = outcome.commands.iter().filter(|c| !c.succeeded()).count();
-        let mut words = format!("Permanently removed {removed}.");
+        let mut words = format!("Permanently removed {removed}, freeing {freed}.");
         if !outcome.commands.is_empty() {
             words.push_str(&format!(
                 " Ran {}, {} failed.",
@@ -1151,7 +1164,10 @@ pub fn scene(s: &mut State) {
             cwd: "/home/me/.npm".into(),
             result: Ok((Some(0), "npm WARN using --force Recommended protections disabled.".into())),
         }],
-        outcome: Some(("Permanently removed 2 Cleanables. Ran 1 command, 0 failed.".into(), true)),
+        outcome: Some((
+            "Permanently removed 2 Cleanables, freeing 4.20 GB. Ran 1 command, 0 failed.".into(),
+            true,
+        )),
         ..CleanerState::default()
     };
     s.cleaner.look = Arc::new(look);
@@ -1198,6 +1214,25 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
+    }
+
+    #[test]
+    fn the_clean_result_names_the_space_it_freed() {
+        let s = scene();
+        let plan: Vec<(PathBuf, u64)> = s.cleaner.plan().map(|c| (c.path.clone(), c.on_disk)).collect();
+        assert!(plan.len() >= 2, "the scene's Plan holds two Cleanables or more");
+        // One removed, one skipped: only the removed one's space counts.
+        let outcome = Outcome {
+            removed: vec![plan[0].0.clone()],
+            skipped: vec![(plan[1].0.clone(), "in use".into())],
+            commands: Vec::new(),
+        };
+        assert_eq!(freed(&s.cleaner, &outcome, false), plan[0].1);
+        let mut rt = runtime(s);
+        rt.update(|s, tx| finished(s, outcome, false, tx));
+        let words = &rt.state.cleaner.outcome.as_ref().unwrap().0;
+        let want = format!("Permanently removed 1 Cleanable, freeing {}.", size(plan[0].1));
+        assert!(words.starts_with(&want), "{words}");
     }
 
     fn planned(s: &State) -> Vec<String> {
