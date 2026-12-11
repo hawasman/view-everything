@@ -36,6 +36,22 @@ scripts/ui-sandbox.sh stop  NAME                 # always stop when done
 - `VE_BIN` may point at a wrapper script, which is how to put a tool around the app. Frame times and GPU/CPU load: `scripts/ui-sandbox.sh perf NAME` starts a sandbox under MangoHud (overlay top-right, frame-time CSV logs in `$XDG_RUNTIME_DIR/ve-ui-sandbox/NAME/mangohud/`). Heap: a wrapper that sets `LD_PRELOAD=/usr/lib/libjemalloc.so.2 MALLOC_CONF=prof:true,prof_active:true,lg_prof_sample:18,lg_prof_interval:29,prof_prefix:/tmp/jeprof/ve`, then `jeprof --text target/release/view-everything /tmp/jeprof/ve.*.heap`.
 - Slow frames: `VE_FRAME_TRACE=8` (threshold in ms) makes every `render` slower than that print `frame-trace: <view> took N ms` to `app.log`; a wrapper script as `VE_BIN` sets it. A long `Shell::render` is the frame waiting for the Index lock (a Sync is writing); a long page render is that page's own work.
 
+### The Rune window (`view-everything-rune`)
+
+The new window (`crates/ve-ui`, ADR-0018) runs in the same sandbox and takes the same `ve ui` commands; prefer `ui` and headless snapshots over coordinates:
+
+```bash
+cargo build -p ve-ui -p ve-cli --release
+VE_BIN=rune scripts/ui-sandbox.sh start NAME 1600x1000   # VE_BIN=rune is target/release/view-everything-rune
+scripts/ui-sandbox.sh ui NAME open work                   # then status, query, select, moment as above
+target/release/view-everything-rune --snap /tmp/NAME/browse.png --tree /tmp/NAME/browse.json --scene browse --theme dark --size 1440x900 --scale 1
+crates/ve-ui/snap-all.sh /tmp/NAME/snaps                  # every page, light and dark, no display needed
+```
+
+- Headless runs (`--snap`, `--tree`) start no Engine: each page has a scene (`--list-scenes`) with fixed numbers. The sandbox runs the real Engine.
+- `VE_FRAME_TRACE=<ms>` prints `frame-trace: Shell/<page> took N ms` for each slower frame (update plus encode on the UI thread).
+- The sandbox runs one app per socket: a second launch of either binary only asks the running one to show its window.
+
 ## Domain language
 
 `CONTEXT.md` defines the project's terms (Index, Entry, Location, Module, ...). Use them in code, UI text and messages; architectural decisions are in `docs/adr/`.
