@@ -29,7 +29,10 @@ fn on(s: &mut State, page: Page) {
 pub type Scene = (&'static str, fn(&mut State));
 
 pub const SCENES: &[Scene] = &[
-    ("overview", |s| on(s, Page::Overview)),
+    ("overview", |s| {
+        on(s, Page::Overview);
+        crate::pages::overview::scene(s);
+    }),
     ("browse", |s| on(s, Page::Browse)),
     ("cleaner", |s| on(s, Page::Cleaner)),
     ("duplicates", |s| on(s, Page::Duplicates)),

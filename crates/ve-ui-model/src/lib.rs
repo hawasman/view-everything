@@ -1,4 +1,4 @@
-//! What the View Everything window does that needs no UI toolkit: the Overview's answers, formats,
+//! What the View Everything window does that needs no UI toolkit: the Overview's answers, the Trash's size, formats,
 //! Settings, Locations, the Treemap's layout and hit-testing, the selection model, the Launcher's
 //! shortcut text, the Remote dialog's fields and the updater. Every window (gpui-kit's `ve-app`,
 //! Rune's `ve-ui`) uses this one copy and draws it its own way.
@@ -18,6 +18,7 @@ pub mod scope;
 pub mod selection;
 pub mod settings;
 pub mod trace;
+pub mod trash;
 pub mod treemap;
 #[cfg(feature = "updater")]
 pub mod update;

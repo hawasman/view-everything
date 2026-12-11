@@ -26,6 +26,8 @@ pub struct State {
     pub startup_problems: Vec<String>,
     /// `None` in a headless run: scenes fill [`State::reading`] instead.
     pub engine: Option<Arc<Engine>>,
+    /// The Overview's reading and its Recently modified Query editor.
+    pub overview: crate::pages::overview::OverviewState,
 }
 
 impl Default for State {
@@ -40,6 +42,7 @@ impl Default for State {
             reading: Reading::default(),
             startup_problems: Vec::new(),
             engine: None,
+            overview: Default::default(),
         }
     }
 }
