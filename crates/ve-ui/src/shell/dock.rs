@@ -1,10 +1,11 @@
-//! The Timeline dock (ADR-0015): the Moment on every page, and Back to Live once it is not.
-//! Each Module's lane (Snapshots, Performance, Network) joins it with that Module's page.
+//! The Timeline dock (ADR-0015): the Moment on every page, the Span on Network (where it was
+//! dragged), and Back to Live once either is set, which clears both. Each Module's lane
+//! (Snapshots, Performance, Network) joins it with that Module's page.
 
 use chrono::{Local, TimeZone};
 use rune::{El, col, row, text};
 use ve_engine::timeline::Moment;
-use ve_engine::ui::Command;
+use ve_engine::ui::{Command, Page};
 
 use crate::commands;
 use crate::pages;
@@ -38,8 +39,17 @@ pub fn view(s: &State, p: &Palette) -> El {
                 .key("dock/moment")
                 .font(theme::BODY)
                 .color(if live { p.muted } else { p.text }),
-        )
-        .child(rune::el().grow(1.0));
+        );
+    // The Span is Network's: other pages ignore it, so the dock names it there only.
+    if let Some(span) = s.span.filter(|_| s.page == Page::Network) {
+        bar = bar.child(
+            text(format!("Span: {}", pages::network::span_label(span.from, span.to, s.reading.now)).as_str())
+                .key("dock/span")
+                .font(theme::BODY)
+                .color(p.text),
+        );
+    }
+    bar = bar.child(rune::el().grow(1.0));
     if !live {
         bar = bar.child(button("dock/live", "Back to Live", Kind::Ghost, false, p, |s: &mut State, _| {
             let _ = commands::run(s, Command::Moment(Moment::Live));

@@ -34,6 +34,7 @@ pub const PAGE: PageDef = PageDef {
     view,
     lane: None,
     facts: None,
+    inspector: None,
 };
 
 /// Rows of Largest files, Recently modified and Largest Owners.

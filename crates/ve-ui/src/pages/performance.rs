@@ -42,6 +42,7 @@ pub const PAGE: PageDef = PageDef {
     view,
     lane: Some(lane::view),
     facts: Some(facts),
+    inspector: None,
 };
 
 /// The Processes table's key.

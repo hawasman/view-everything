@@ -12,6 +12,8 @@ Usage:
   ve ui <COMMAND> [ARGS]...   Runs a command in the open window of the running app
   ve ui status                The window's page, Query, selection, Moment, open dialogs and errors as JSON
   ve ui commands              The commands and their arguments
+  ve ui fixture-traffic DIR   Writes a day of fixture Traffic (a spike, a new Program, a new
+                              Destination) into Timeline folder DIR, for the UI sandbox and tests
 
 The window must be open: with the app only in the tray, or not running, a command fails and says
 so. Commands only change what the window shows; none cleans, trashes, forgets or syncs.";
@@ -30,6 +32,7 @@ pub fn main(args: &[String]) -> ExitCode {
             print!("{}", ui::describe());
             return ExitCode::SUCCESS;
         }
+        "fixture-traffic" => return fixture_traffic(args),
         _ => {}
     }
     let command = match Command::parse(name, args) {
@@ -73,4 +76,26 @@ fn run(name: &str, args: &[String], command: &Command) -> Result<Value, String> 
     })?;
     let status = client.call("ui", json!({ "command": name, "args": args }));
     status.map_err(|e| e.to_string())
+}
+
+/// `ve ui fixture-traffic DIR`: the sandbox's way to give Network a Timeline with marks
+/// (`ve_engine::net::fixture`). It writes files only; the window is not asked anything.
+fn fixture_traffic(args: &[String]) -> ExitCode {
+    let [dir] = args else {
+        eprintln!("ve: `fixture-traffic` takes one argument: the Timeline folder\n\n{USAGE}");
+        return ExitCode::from(2);
+    };
+    let now = chrono::Utc::now().timestamp();
+    match ve_engine::net::fixture::write(std::path::Path::new(dir), now) {
+        Ok(logs) => {
+            for log in logs {
+                println!("{}", log.display());
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("ve: cannot write fixture Traffic to {dir}: {e}");
+            ExitCode::from(1)
+        }
+    }
 }

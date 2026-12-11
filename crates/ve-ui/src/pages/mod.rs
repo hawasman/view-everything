@@ -14,7 +14,7 @@ pub mod apps;
 pub mod browse;
 pub mod cleaner;
 pub mod duplicates;
-mod network;
+pub mod network;
 pub mod overview;
 pub mod performance;
 pub mod settings;
@@ -45,6 +45,9 @@ pub struct PageDef {
     /// rows; empty when it knows nothing more.
     #[allow(clippy::type_complexity)]
     pub facts: Option<fn(&State) -> Vec<(String, String)>>,
+    /// What the Inspector draws under the facts for what this page put there (Network: a
+    /// Program's graph and Destinations); `None` draws nothing more.
+    pub inspector: Option<fn(&State, &Palette) -> Option<El>>,
 }
 
 impl PageDef {

@@ -38,8 +38,11 @@ pub fn view(s: &State, p: &Palette) -> El {
             move |s: &mut State, _: &mut Tx| crate::actions::show_in_browse(s, path.clone()),
         ));
     }
-    // What the page that put it here knows of it, scrolling when it is long (a command line).
-    let Some(facts) = pages::def(s.page).facts else {
+    // What the page that put it here knows of it, scrolling when it is long (a command line),
+    // then what else the page draws of it.
+    let def = pages::def(s.page);
+    let more = def.inspector.and_then(|draw| draw(s, p));
+    let Some(facts) = def.facts else {
         return panel;
     };
     let mut list = col()
@@ -59,7 +62,10 @@ pub fn view(s: &State, p: &Palette) -> El {
                 .child(text(breakable(&value)).font(theme::BODY).color(p.text).wrap()),
         );
     }
-    panel.child(list)
+    match more {
+        Some(more) => panel.child(list.child(more)),
+        None => panel.child(list),
+    }
 }
 
 /// `value` with a line break allowed after each `/`, `=` and `,`: Rune's text wraps only where
