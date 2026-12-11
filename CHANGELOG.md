@@ -6,6 +6,7 @@
 - Cleaner and Trash dialogs, notifications and Task titles and results say "1 item" and "2 items" instead of "2 item(s)" (#109).
 - Browse, the status strip, the Overview and a Sync's "Entries read" give the same Entry count: the status strip and the Overview no longer count each Location's root as an Entry (#116).
 - **Sync this folder** (and the folder re-syncs of Live updates and of a Clean's command rules) no longer hangs the app when Browse's list is worked out again meanwhile: the folder's walk now runs on threads of its own instead of the ones the list is worked out on, which it could hold waiting forever.
+- The Launcher's default shortcut is **Ctrl+Alt+Space** (Shift+Cmd+Space on macOS), not Alt+Space: KDE gives Alt+Space to KRunner, which kept it even when KDE stored it for the Launcher, and GNOME and Windows use it for the window menu. A shortcut you saved stays as it is. Settings now says a shortcut opens the Launcher only once the desktop gave it (on KDE, read back from its shortcut daemon), names the program holding it otherwise, and the Launcher follows the app's Light/Dark choice (#154). [More](docs/guide/launcher.md#changing-the-shortcut)
 
 ### Tasks
 - Every Task records who started it, shown on the Work page and in the Inspector. Tasks the app starts on its own (Catch-up, a periodic Sync, a Duplicate search, a Cleaner search) run at the operating system's lowest CPU and disk priority, window open or not; Sync now, Rescan, Clean and Trash run at full speed. [More](docs/guide/live-updates-and-background.md#who-started-a-task)

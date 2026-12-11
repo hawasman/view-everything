@@ -115,7 +115,13 @@ fn main() {
         .titlebar(shell::titlebar::spec())
         .color_scheme(theme::scheme(settings.theme))
         .window_options(WindowOptions::default().min_size(theme::WINDOW_MIN))
-        .on_key_capture(keys::capture);
+        .on_key_capture(keys::capture)
+        // Back from the desktop's shortcut settings: say what the shortcut opens now.
+        .on_focus(|s: &mut State, focused, _| {
+            if focused {
+                s.settings.recheck_shortcut();
+            }
+        });
     if trace::enabled() {
         app = app.on_frame_encoded(trace::frame);
     }

@@ -3,7 +3,7 @@
 //!
 //! Two windows: "View Everything (Launcher spike)", an ordinary window that names the shortcut
 //! and counts the Launcher's opens, and the Launcher, hidden until the shortcut is pressed.
-//! The shortcut is ve-ui-model's default (`Alt+Space`, read by `hotkey::Keys` as ve-app reads
+//! The shortcut is ve-ui-model's default (`Ctrl+Alt+Space`, read by `hotkey::Keys` as ve-app reads
 //! it), or `VE_LAUNCHER_SHORTCUT`. Rune binds it: the GlobalShortcuts portal on Wayland (and for
 //! an X11 window in a Wayland session), a passive key grab on X11, `RegisterHotKey` on Windows,
 //! Carbon on macOS. Every open, focus change and close is printed to stderr, for the sandbox's
@@ -331,7 +331,7 @@ mod tests {
 
     #[test]
     fn the_settings_default_is_asked_for_as_rune_spells_it() {
-        assert_eq!(Keys::parse(hotkey::DEFAULT).unwrap().to_string().to_ascii_lowercase(), "alt+space");
-        assert!("alt+space".parse::<rune::Shortcut>().is_ok());
+        let asked = Keys::parse(hotkey::DEFAULT).unwrap().to_string().to_ascii_lowercase();
+        assert!(asked.parse::<rune::Shortcut>().is_ok(), "{asked}");
     }
 }

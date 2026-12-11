@@ -148,6 +148,21 @@ impl SettingsPage {
     pub fn shortcut_reported(&mut self, status: ShortcutStatus) {
         self.shortcut_status = status;
     }
+
+    /// Asks the desktop again what the shortcut opens, when it did not open the Launcher: the
+    /// main window gaining focus may be the return from the desktop's shortcut settings.
+    pub fn recheck_shortcut(&self) {
+        let waiting = matches!(
+            self.shortcut_status,
+            ShortcutStatus::InDesktop { .. } | ShortcutStatus::Refused(crate::launcher::Refusal::Held { .. })
+        );
+        let (true, Some(main)) = (waiting, self.handle.clone()) else {
+            return;
+        };
+        crate::launcher::recheck_shortcut(&self.settings.launcher_shortcut, move |status| {
+            main.update(move |s: &mut State, _| s.settings.shortcut_reported(status));
+        });
+    }
 }
 
 /// An agent's request waiting for approval, as Settings lists it.
@@ -483,6 +498,11 @@ fn apply(s: &mut State, tx: &mut Tx) {
     if s.theme != settings.theme {
         s.theme = settings.theme;
         tx.set_color_scheme(theme::scheme(settings.theme));
+        // The Launcher draws in the app's Light/Dark choice too.
+        if let Some(launcher) = &s.settings.launcher {
+            let choice = settings.theme;
+            launcher.update(move |l, tx| crate::launcher::set_theme(l, choice, tx));
+        }
     }
     let Some(engine) = &s.engine else { return };
     // Until the mounted Volumes are known, telling the Engine would drop them all from the Index.
@@ -806,26 +826,32 @@ mod tests {
     #[test]
     fn the_desktops_answer_is_shown() {
         let p = Palette::of(false);
-        let held = |opened| {
+        let held = |opened, by: Option<&str>| {
             ShortcutStatus::Refused(crate::launcher::Refusal::Held {
                 trigger: "Alt+Space".into(),
+                by: by.map(str::to_owned),
                 settings_opened: opened,
             })
         };
         let says = |status: &ShortcutStatus| sections::launcher_status(status, &p).0;
         assert_eq!(says(&ShortcutStatus::Pending), "Asking the desktop for the shortcut…");
         assert_eq!(
-            says(&ShortcutStatus::Active("Alt+Space".into())),
-            "Alt+Space opens the Launcher from any app"
+            says(&ShortcutStatus::Active("Ctrl+Alt+Space".into())),
+            "Ctrl+Alt+Space opens the Launcher from any app"
         );
-        assert!(says(&held(true)).starts_with("Your desktop already binds Alt+Space; its shortcut settings are open"));
-        assert!(says(&held(false)).contains("free it in the desktop's shortcut settings"));
-        assert!(says(&held(false)).contains("--launcher"));
+        // Only a confirmed binding is said to work.
+        let asked = says(&ShortcutStatus::Unconfirmed("Ctrl+Alt+Space".into()));
+        assert!(asked.starts_with("Asked your desktop for Ctrl+Alt+Space") && !asked.contains("opens the Launcher"));
+        assert!(
+            says(&held(true, Some("KRunner"))).starts_with("KRunner already binds Alt+Space; your desktop's shortcut settings are open")
+        );
+        assert!(says(&held(false, None)).contains("free it in the desktop's shortcut settings"));
+        assert!(says(&held(false, None)).contains("--launcher"));
         let kept = |opened| ShortcutStatus::InDesktop {
             asked: "Ctrl+Alt+K".into(),
             settings_opened: opened,
         };
         assert!(says(&kept(true)).contains("they are open to set Ctrl+Alt+K there"));
-        assert!(says(&kept(false)).contains("set Ctrl+Alt+K in its shortcut settings"));
+        assert!(says(&kept(false)).contains("Ctrl+Alt+K works once set in its shortcut settings"));
     }
 }

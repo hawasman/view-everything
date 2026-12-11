@@ -4,8 +4,14 @@
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use std::fmt;
 
-/// The shortcut a new settings file starts with.
-pub const DEFAULT: &str = "Alt+Space";
+/// The shortcut a new settings file starts with: one the major desktops leave free. Not
+/// Alt+Space, which KDE gives KRunner (and so keeps from us even when it stores our binding),
+/// GNOME and Windows the window menu, Raycast and Alfred on macOS. On macOS Ctrl+Option+Space
+/// cycles input sources, so there it is Shift+Command+Space. A saved shortcut stays as saved.
+#[cfg(not(target_os = "macos"))]
+pub const DEFAULT: &str = "Ctrl+Alt+Space";
+#[cfg(target_os = "macos")]
+pub const DEFAULT: &str = "Shift+Super+Space";
 
 /// What a shortcut text names: modifiers and one key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
