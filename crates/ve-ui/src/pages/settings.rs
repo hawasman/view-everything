@@ -22,6 +22,7 @@ use ve_ui_model::settings::Settings;
 
 use super::PageDef;
 use crate::controls;
+use crate::launcher::{Launcher, ShortcutStatus};
 use crate::state::State;
 use crate::theme::{self, Palette};
 use crate::widgets;
@@ -30,8 +31,8 @@ mod locations;
 mod permissions;
 mod remote;
 mod sections;
-
 pub use remote::RemoteDialog;
+pub use sections::capture_shortcut;
 
 pub const PAGE: PageDef = PageDef {
     page: Page::Settings,
@@ -85,6 +86,13 @@ pub struct SettingsPage {
     exclusions_typed: u64,
     shortcut: TextEdit,
     shortcut_error: Option<String>,
+    /// The shortcut field is taking key presses as the new shortcut; holds the text it had
+    /// before, which Esc puts back.
+    capturing: Option<String>,
+    /// What the desktop made of the Launcher's shortcut.
+    shortcut_status: ShortcutStatus,
+    /// Binds a changed shortcut at once; `None` in a headless run and in tests.
+    launcher: Option<AppHandle<Launcher>>,
     /// The category names a Query may use, read once.
     categories: CategoryMap,
     /// A start-at-login change is in flight.
@@ -119,11 +127,25 @@ impl SettingsPage {
             exclusions_error: None,
             exclusions_typed: 0,
             shortcut_error: None,
+            capturing: None,
+            shortcut_status: ShortcutStatus::Pending,
+            launcher: None,
             categories,
             login_busy: false,
             remote: RemoteDialog::default(),
             update_status: String::new(),
         }
+    }
+
+    /// Lets a changed shortcut be bound at once by the Launcher.
+    pub fn with_launcher(mut self, launcher: AppHandle<Launcher>) -> SettingsPage {
+        self.launcher = Some(launcher);
+        self
+    }
+
+    /// What the desktop made of the Launcher's shortcut, from [`crate::launcher::bind_shortcut`].
+    pub fn shortcut_reported(&mut self, status: ShortcutStatus) {
+        self.shortcut_status = status;
     }
 }
 
@@ -614,6 +636,8 @@ pub fn scene(s: &mut State) {
         }],
     };
     s.settings = SettingsPage::new(settings, false, None);
+    let shortcut = s.settings.settings.launcher_shortcut.clone();
+    s.settings.shortcut_reported(ShortcutStatus::Active(shortcut));
 }
 
 #[cfg(test)]
@@ -688,5 +712,119 @@ mod tests {
                 "{note:?} in {card:?}"
             );
         }
+    }
+
+    /// The settings scene in a window with the window's keys, its shortcut field taking keys
+    /// (as clicking it does) and an Entry in the Inspector.
+    fn capturing() -> Runtime<State> {
+        let spec = rune::AppSpec::new("settings", theme::WINDOW, State::default, crate::shell::view);
+        let mut rt = rune::App::new(spec)
+            .on_key_capture(crate::keys::capture)
+            .init(|| {
+                let mut s = scene();
+                s.selection = Some(ve_engine::ui::Selection {
+                    kind: "Entry",
+                    id: "/a".into(),
+                    name: "a".into(),
+                });
+                s.settings.shortcut.focused = true;
+                s.settings.capturing = Some(s.settings.shortcut.text.clone());
+                s
+            })
+            .headless_runtime(
+                theme::WINDOW,
+                Env {
+                    system_dark: false,
+                    scale: 1.0,
+                },
+            );
+        rt.frame(0.0);
+        rt
+    }
+
+    fn press(rt: &mut Runtime<State>, key: rune::Key, mods: rune::Mods) {
+        rt.key(rune::KeyEvent { key, mods });
+        rt.frame(0.016);
+    }
+
+    #[test]
+    fn esc_while_capturing_keeps_the_old_shortcut_and_the_inspector() {
+        let mut rt = capturing();
+        // A key no shortcut can use says so and keeps capturing.
+        press(&mut rt, rune::Key::Text("k".into()), rune::Mods::default());
+        assert!(
+            rt.state
+                .settings
+                .shortcut_error
+                .as_deref()
+                .is_some_and(|e| e.contains("needs Ctrl")),
+            "{:?}",
+            rt.state.settings.shortcut_error
+        );
+        assert!(rt.state.settings.capturing.is_some());
+        press(&mut rt, rune::Key::Escape, rune::Mods::default());
+        let s = &rt.state;
+        assert_eq!(s.settings.capturing, None);
+        assert_eq!(s.settings.shortcut_error, None);
+        assert_eq!(s.settings.shortcut.text, ve_ui_model::hotkey::DEFAULT);
+        assert_eq!(s.settings.settings.launcher_shortcut, ve_ui_model::hotkey::DEFAULT);
+        assert!(s.selection.is_some(), "Esc cancelled the capture, not the Inspector");
+        // Not capturing now: Esc is the window's again.
+        press(&mut rt, rune::Key::Escape, rune::Mods::default());
+        assert_eq!(rt.state.selection, None);
+    }
+
+    #[test]
+    fn a_pressed_chord_becomes_the_shortcut_even_a_page_key() {
+        let mut rt = capturing();
+        let ctrl = rune::Mods {
+            ctrl: true,
+            cmd: !cfg!(target_os = "macos"),
+            ..rune::Mods::default()
+        };
+        press(&mut rt, rune::Key::Command('1'), ctrl);
+        let s = &rt.state;
+        assert_eq!(s.page, Page::Settings, "Ctrl+1 was captured, not Overview opened");
+        assert_eq!(s.settings.settings.launcher_shortcut, "Ctrl+1");
+        assert_eq!(s.settings.shortcut.text, "Ctrl+1");
+        assert_eq!(s.settings.capturing, None);
+
+        let mut rt = capturing();
+        let mods = rune::Mods {
+            alt: true,
+            shift: true,
+            ..rune::Mods::default()
+        };
+        press(&mut rt, rune::Key::Text("K".into()), mods);
+        assert_eq!(rt.state.settings.settings.launcher_shortcut, "Alt+Shift+K");
+        let mut rt = capturing();
+        press(&mut rt, rune::Key::Function(5), rune::Mods::default());
+        assert_eq!(rt.state.settings.settings.launcher_shortcut, "F5");
+    }
+
+    #[test]
+    fn the_desktops_answer_is_shown() {
+        let p = Palette::of(false);
+        let held = |opened| {
+            ShortcutStatus::Refused(crate::launcher::Refusal::Held {
+                trigger: "Alt+Space".into(),
+                settings_opened: opened,
+            })
+        };
+        let says = |status: &ShortcutStatus| sections::launcher_status(status, &p).0;
+        assert_eq!(says(&ShortcutStatus::Pending), "Asking the desktop for the shortcut…");
+        assert_eq!(
+            says(&ShortcutStatus::Active("Alt+Space".into())),
+            "Alt+Space opens the Launcher from any app"
+        );
+        assert!(says(&held(true)).starts_with("Your desktop already binds Alt+Space; its shortcut settings are open"));
+        assert!(says(&held(false)).contains("free it in the desktop's shortcut settings"));
+        assert!(says(&held(false)).contains("--launcher"));
+        let kept = |opened| ShortcutStatus::InDesktop {
+            asked: "Ctrl+Alt+K".into(),
+            settings_opened: opened,
+        };
+        assert!(says(&kept(true)).contains("they are open to set Ctrl+Alt+K there"));
+        assert!(says(&kept(false)).contains("set Ctrl+Alt+K in its shortcut settings"));
     }
 }

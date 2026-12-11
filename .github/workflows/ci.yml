@@ -33,6 +33,9 @@ jobs:
           args: --offline --include-fragments --no-progress README.md CONTEXT.md CHANGELOG.md 'docs/**/*.md'
           fail: true
 
+  # This repository gets one macOS runner at a time: a second macOS job in a run queued until
+  # GitHub cancelled it at 15 minutes, never started (#145). So macOS runs one job, `build`,
+  # which also draws the snapshots that `snap` draws on Linux and Windows.
   build:
     strategy:
       fail-fast: false
@@ -52,14 +55,28 @@ jobs:
           libwayland-dev libxcb1-dev libvulkan-dev libegl1-mesa-dev libfontconfig1-dev libfreetype6-dev
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --no-fail-fast
+      - name: The Rune window's binary (macOS snapshots)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: cargo build --locked -p ve-ui
+      - name: Snapshots of every page (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        shell: bash
+        timeout-minutes: 20
+        run: crates/ve-ui/snap-all.sh target/snaps target/debug/view-everything-rune
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        with:
+          name: snaps-${{ matrix.os }}
+          path: target/snaps
 
   # The Rune window (crates/ve-ui) draws every page headless, light and dark, with its element
-  # tree: one command per page. Software rendering where the runner has no GPU (lavapipe on Linux).
+  # tree: one command per page. Software rendering where the runner has no GPU (lavapipe on
+  # Linux). macOS draws them in `build`.
   snap:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-15]
+        os: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -74,8 +91,11 @@ jobs:
       - run: cargo build --locked -p ve-ui
       - name: Snapshots of every page
         shell: bash
+        # Each command has its own deadline in the script (SNAP_TIMEOUT); this one bounds the step.
+        timeout-minutes: 20
         run: crates/ve-ui/snap-all.sh target/snaps target/debug/view-everything-rune
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: snaps-${{ matrix.os }}
           path: target/snaps

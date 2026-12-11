@@ -142,7 +142,10 @@ fn main() {
     let tray = if headless {
         None
     } else {
-        launcher::bind_shortcut(&settings.launcher_shortcut, launcher.clone());
+        let main = handle.clone();
+        launcher::bind_shortcut(&settings.launcher_shortcut, launcher.clone(), false, move |status| {
+            main.update(move |s: &mut State, _| s.settings.shortcut_reported(status));
+        });
         tray::start(handle.clone(), launcher.clone())
             .inspect_err(|e| eprintln!("No tray icon: {e}"))
             .ok()
@@ -163,7 +166,10 @@ fn main() {
     let shared = engine.clone();
     app.init(move || State {
         theme,
-        settings: pages::settings::SettingsPage::new(settings.clone(), has_tray, shared.as_ref().map(|_| handle.clone())),
+        settings: match &shared {
+            Some(_) => pages::settings::SettingsPage::new(settings.clone(), has_tray, Some(handle.clone())).with_launcher(launcher.clone()),
+            None => pages::settings::SettingsPage::new(settings.clone(), has_tray, None),
+        },
         engine: shared.clone(),
         startup_problems: problems.clone(),
         ..State::default()
