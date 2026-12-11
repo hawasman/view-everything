@@ -302,7 +302,11 @@ fn search_bar(s: &State, p: &Palette) -> El {
 
 /// "1 copy", "4 copies".
 fn copies(n: usize) -> String {
-    if n == 1 { "1 copy".to_owned() } else { format!("{} copies", count(n as u64)) }
+    if n == 1 {
+        "1 copy".to_owned()
+    } else {
+        format!("{} copies", count(n as u64))
+    }
 }
 
 /// The chosen row's sides: keep one, Open and Show in Browse each; then Trash others.

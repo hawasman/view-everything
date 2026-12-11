@@ -31,10 +31,13 @@ pub struct Side {
     pub copies: Vec<(EntryId, PathBuf)>,
 }
 
+/// Set in a file row's key: a pair's never has it (Entry ids are 32 bits).
+const FILE_KEY: u64 = 1 << 63;
+
 /// One row: a pair of folders sharing copies, or one file's copies.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
-    /// What the row stands for across readings: its first copy.
+    /// What the row stands for across readings: a pair's two folders, a file's first copy.
     pub key: u64,
     /// Two folders, rather than one file's copies.
     pub folders: bool,
@@ -131,7 +134,10 @@ fn read(engine: &Engine, active: bool, last: &Look) -> Look {
     } else {
         let shown = |id: EntryId| view.as_ref().is_none_or(|v| v.filter.is_counted(id));
         let items = duplicates_grouped::arrange(&index, &state.groups, shown);
-        Arc::new(items.iter().map(|item| row(&index, item)).collect())
+        let rows: Vec<Row> = items.iter().map(|item| row(&index, item)).collect();
+        // The Index moves on with every live change: rows that came out the same stay the same
+        // `Arc`, so the table is not rebuilt.
+        if rows == *last.rows { last.rows.clone() } else { Arc::new(rows) }
     };
     Look {
         rows,
@@ -159,7 +165,7 @@ pub fn row(index: &Index, item: &Item) -> Row {
                 .collect();
             let name = |id| index.display_name(id).into_owned();
             Row {
-                key: u64::from(copies[0].0),
+                key: (u64::from(folders[0].0) << 32) | u64::from(folders[1].0),
                 folders: true,
                 title: format!("{} and {}", name(folders[0]), name(folders[1])),
                 place: common_parent(&path(folders[0]), &path(folders[1])),
@@ -182,7 +188,8 @@ pub fn row(index: &Index, item: &Item) -> Row {
                 })
                 .collect();
             Row {
-                key: u64::from(copies[0].0),
+                // Marked apart from a pair's key (its two folders).
+                key: FILE_KEY | u64::from(copies[0].0),
                 folders: false,
                 title: index.display_name(group.files[0]).into_owned(),
                 place: sides[0].path.parent().map(|p| p.display().to_string()).unwrap_or_default(),
