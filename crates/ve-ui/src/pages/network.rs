@@ -49,7 +49,7 @@ pub const PAGE: PageDef = PageDef {
     view,
     lane: Some(lane),
     facts: Some(facts),
-    inspector_body: Some(inspector),
+    inspector_body: Some(inspector_body),
 };
 
 /// The tables' keys.
@@ -279,7 +279,7 @@ fn small_graph(key: &str, slices: &[Option<Bytes>], p: &Palette) -> El {
 
 /// Under the Inspector's facts for a Program: its own graph over the range and its Destinations,
 /// each named where a name is known, with its bytes and whether it is new.
-fn inspector(s: &State, p: &Palette) -> El {
+fn inspector_body(s: &State, p: &Palette) -> El {
     let Some(path) = inspected_program(s) else {
         return el();
     };
@@ -658,26 +658,14 @@ fn explain(window: (f32, f32), p: &Palette) -> El {
                 .color(p.text),
         );
     }
-    let footer = row()
-        .w_full()
-        .gap(theme::INNER)
-        .child(el().grow(1.0))
-        .child(widgets::button(
-            "network/complete/cancel",
-            "Cancel",
-            Button::Secondary,
-            false,
-            p,
-            |s: &mut State, _: &mut Tx| s.network.explain = false,
-        ))
-        .child(widgets::button(
-            "network/complete/start",
-            "Start the helper",
-            Button::Primary,
-            false,
-            p,
-            |s: &mut State, _: &mut Tx| start_helper(s),
-        ));
+    let footer = controls::confirm_footer(
+        "network/complete",
+        "Start the helper",
+        false,
+        p,
+        |s: &mut State, _: &mut Tx| s.network.explain = false,
+        |s: &mut State, _: &mut Tx| start_helper(s),
+    );
     controls::dialog("network/complete", COMPLETE, body, footer, window, p, |s: &mut State| {
         s.network.explain = false
     })

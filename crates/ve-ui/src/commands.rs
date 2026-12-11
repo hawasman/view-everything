@@ -156,17 +156,21 @@ pub fn status(s: &State) -> Status {
         },
         moment: s.moment,
         span: s.span,
-        dialogs: s
-            .actions
-            .open_dialogs()
-            .into_iter()
-            .chain(s.browse.saved.as_ref().map(|_| "Saved Queries".to_owned()))
-            .chain(s.cleaner.open_dialog().map(str::to_owned))
-            .chain(s.work.open_dialog().map(str::to_owned))
-            .chain(s.network.open_dialog().map(str::to_owned))
-            .collect(),
+        dialogs: open_dialogs(s),
         errors,
     }
+}
+
+/// The dialogs and menus open in the window, as `ve ui status` names them.
+pub fn open_dialogs(s: &State) -> Vec<String> {
+    s.actions
+        .open_dialogs()
+        .into_iter()
+        .chain(s.browse.saved.as_ref().map(|_| "Saved Queries".to_owned()))
+        .chain(s.cleaner.open_dialog().map(str::to_owned))
+        .chain(s.work.open_dialog().map(str::to_owned))
+        .chain(s.network.open_dialog().map(str::to_owned))
+        .collect()
 }
 
 /// Whether the window shows Live: the Moment is, and no Span is set where one is read (Network;
