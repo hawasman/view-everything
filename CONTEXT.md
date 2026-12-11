@@ -152,17 +152,29 @@ The strip at the foot of the window that holds the Moment and lets the user scru
 The one point in time the whole window shows: Live, or a chosen time. Each Module reads it its own way — Files shows the nearest Snapshot, Performance and Network the sample taken then.
 _Avoid_: date, time cursor, position
 
+**Span**:
+A stretch of time chosen by dragging across the Timeline dock. Network totals traffic per Program and Destination over it; without a Span, Network reads the Moment.
+_Avoid_: range, window, interval, selection (for this)
+
 **Process**:
 A program running on the machine, as Performance lists it: known by its PID and its start time together, so a PID the system reuses names another Process. Not a Task, which is the app's own background work.
 _Avoid_: task, job (for these)
+
+**Program**:
+What a Process runs, known by its executable and shown under the executable's Owner where it has one, so every Process of one program counts as one Program. Network reports traffic per Program.
+_Avoid_: app (in Network), application, executable (in the UI)
 
 **Connection**:
 An open TCP or UDP socket, as Network lists it: protocol, local and remote address, state, and the Process holding it, or "unknown" when that Process cannot be read. Not a Location, Remote or Volume, which are where files are.
 _Avoid_: socket (in the UI), link, session
 
 **Traffic**:
-The bytes a Process receives and sends over its TCP Connections, per second at a Moment or in total over a stretch, as Network lists it. Read without privileges, so TCP only and only the user's own Processes; UDP and other users' Processes need administrator rights.
+The bytes a Program receives and sends, per Destination, per second at a Moment or in total over a Span, as Network lists it. Without the administrator Permission it covers TCP only and only the user's own Processes; with it, every protocol and every user.
 _Avoid_: bandwidth, usage, per-app traffic (for this)
+
+**Destination**:
+The remote end a Program's Connections reach: its address and, where known, the name the Program asked DNS for, else the address's reverse-DNS name.
+_Avoid_: host, server, endpoint, remote (a Remote is storage)
 
 **Launcher**:
 The window the global hotkey (or the tray menu) opens anywhere on the desktop, with or without the main window: a single line that finds Entries and installed programs by name, keyboard only. Not the Query box, which is the Files Module's search.
