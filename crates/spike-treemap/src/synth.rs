@@ -21,7 +21,8 @@ fn mix(n: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// A file size between 1 KiB and 4 GiB, mostly small: a few large files dominate each folder.
+/// A file size between 1 KiB and 4 GiB times its Project's `weight` (1 to 32), mostly small: a few
+/// large files dominate each folder.
 fn file_size(n: u64, weight: u64) -> u64 {
     let u = (mix(n) >> 11) as f64 / (1u64 << 53) as f64;
     let (lo, hi) = (1024f64.ln(), (4u64 << 30) as f64);

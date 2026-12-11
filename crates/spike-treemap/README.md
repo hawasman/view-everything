@@ -6,15 +6,16 @@ time logged. Cutover (#105) deletes it. Builds on `spike-rune` (#81).
 
 - **The Index:** built in memory on start (about a second): one Location, `/synthetic`, holding
   16 Areas × 40 Projects × 40 Packages and files spread evenly over the Packages, sizes from
-  1 KiB to 4 GiB with a few large files dominating, extensions over every Category. The
-  `gen_index` Index (50k equal folders) lays out as a single tile, so it is not used here.
-  `VE_SPIKE_ENTRIES` changes the size.
+  1 KiB to 4 GiB (times a Project weight of 1 to 32) with a few large files dominating,
+  extensions over every Category. The `gen_index` Index (50k equal folders) lays out as a single
+  tile, so it is not used here. `VE_SPIKE_ENTRIES` changes the size.
 - **Drawing:** one `canvas_with_live` holds every tile as one rectangle; its `LiveRev` is bumped
   only when the tiles change, so a hover rebuilds no shape. The hovered tile's outline is a
   separate absolutely positioned element.
 - **Input:** hover names the Entry above the Treemap; a click zooms into the outermost folder
-  under the pointer; a right-click zooms out. Layout runs on the UI thread in the handler, so a
-  zoom's frame time includes it.
+  under the pointer; a right-click zooms out. Layout (and the hover's hit test) runs on the UI
+  thread in the handler; a zoom is judged on `latency_ms`, which covers it whichever part of the
+  frame Rune counts it in.
 - **Frame log:** every drawn frame prints
   `frame-trace: kind=<hover|zoom|resize|other> latency_ms=.. update_ms=.. encode_ms=..` to
   stderr (`App::on_frame_encoded`). Frame time is `update_ms + encode_ms`, as `VE_FRAME_TRACE`

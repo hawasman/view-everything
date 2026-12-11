@@ -148,13 +148,26 @@ thread_local! {
     static PENDING: Cell<Option<(Kind, Instant)>> = const { Cell::new(None) };
 }
 
-/// Records `kind` for the next drawn frame, keeping the earliest input of a burst.
+/// Records `kind` for the next drawn frame. A burst of one kind keeps its earliest input (the
+/// worst latency); a zoom or resize is never replaced by a hover that follows it.
 fn mark(kind: Kind, at: Instant) {
     PENDING.with(|p| {
-        if !matches!(p.get(), Some((k, _)) if k == kind) {
+        let keep = match p.get() {
+            Some((k, _)) => k == kind || (kind == Kind::Hover && k != Kind::Hover),
+            None => false,
+        };
+        if !keep {
             p.set(Some((kind, at)));
         }
     });
+}
+
+/// The Index size: `VE_SPIKE_ENTRIES`, else 5,000,000.
+fn entries() -> usize {
+    std::env::var("VE_SPIKE_ENTRIES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5_000_000)
 }
 
 fn trace_frame(frame: &rune::FrameEncoded) {
@@ -177,7 +190,7 @@ fn trace_frame(frame: &rune::FrameEncoded) {
 
 /// The Category colours of the app's dark theme (`crates/ve-app/src/theme.rs`).
 fn category_colour(category: Category) -> Color {
-    const HEX: [&str; 8] = [
+    const HEX: [&str; Category::ALL.len()] = [
         "#4a7fbf", "#c98a3d", "#c0638f", "#86a44a", "#8479c4", "#3f9bb8", "#bf7448", "#8a8a85",
     ];
     rune::color::hex(HEX[category as usize]).unwrap_or(Color::WHITE)
@@ -210,10 +223,7 @@ fn setup(_: &mut State, waker: Waker) {
     if rune::is_headless() {
         return;
     }
-    let entries = std::env::var("VE_SPIKE_ENTRIES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(5_000_000);
+    let entries = entries();
     thread::Builder::new()
         .name("spike-index".into())
         .spawn(move || {
@@ -317,6 +327,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 tx.live_only();
                 return;
             }
+            mark(Kind::Hover, tx.input_time().unwrap_or_else(Instant::now));
             s.hovered = None;
         })
         .on_press(|s: &mut State, tx: &mut Tx| {
@@ -381,12 +392,7 @@ fn layout_bench(entries: usize) {
 
 fn main() {
     if std::env::var_os("VE_SPIKE_LAYOUT_BENCH").is_some() {
-        layout_bench(
-            std::env::var("VE_SPIKE_ENTRIES")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(5_000_000),
-        );
+        layout_bench(entries());
         return;
     }
     let spec = AppSpec::<State> {
