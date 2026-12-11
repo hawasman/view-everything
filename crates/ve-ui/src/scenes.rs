@@ -29,7 +29,10 @@ fn on(s: &mut State, page: Page) {
 pub type Scene = (&'static str, fn(&mut State));
 
 pub const SCENES: &[Scene] = &[
-    ("overview", |s| on(s, Page::Overview)),
+    ("overview", |s| {
+        on(s, Page::Overview);
+        crate::pages::overview::scene(s);
+    }),
     ("browse", |s| on(s, Page::Browse)),
     ("cleaner", |s| on(s, Page::Cleaner)),
     ("duplicates", |s| on(s, Page::Duplicates)),
@@ -37,7 +40,15 @@ pub const SCENES: &[Scene] = &[
     ("network", |s| on(s, Page::Network)),
     ("apps", |s| on(s, Page::Apps)),
     ("work", |s| on(s, Page::Work)),
-    ("settings", |s| on(s, Page::Settings)),
+    ("settings", |s| {
+        on(s, Page::Settings);
+        crate::pages::settings::scene(s);
+    }),
+    // The shared table over 200,000 rows (#88), under Browse's body until Browse lists Entries.
+    ("table", |s| {
+        on(s, Page::Browse);
+        s.table_demo = Some(crate::table::demo::table(crate::table::demo::ROWS));
+    }),
     ("syncing", |s| {
         on(s, Page::Overview);
         s.reading.stage = Stage::Syncing {

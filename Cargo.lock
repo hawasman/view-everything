@@ -9082,6 +9082,7 @@ dependencies = [
  "ve-engine",
  "ve-scan",
  "ve-ui-model",
+ "x11rb",
 ]
 
 [[package]]
@@ -9099,10 +9100,12 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml 1.1.8+spec-1.1.0",
+ "trash",
  "ureq",
  "ve-core",
  "ve-engine",
  "ve-scan",
+ "windows-sys 0.61.2",
  "zbus",
  "zip",
 ]

@@ -82,6 +82,12 @@ pub struct Palette {
     /// The one primary button of a screen, and its label.
     pub primary: Color,
     pub on_primary: Color,
+    /// The eight Categories, in `Category::ALL` order: the Overview's bars, the Treemap, Browse.
+    pub categories: [Color; 8],
+    /// Free space on a Location's bar, and the track a bar fills.
+    pub free: Color,
+    /// Unindexed Space on a Location's bar.
+    pub unindexed: Color,
 }
 
 fn hx(hex: &str) -> Color {
@@ -105,6 +111,18 @@ impl Palette {
             negative: hx("#c4242a"),
             primary: hx("#141414"),
             on_primary: hx("#ffffff"),
+            categories: [
+                hx("#35609a"),
+                hx("#a8661a"),
+                hx("#a0456f"),
+                hx("#5f7d2a"),
+                hx("#6256a0"),
+                hx("#2c7f97"),
+                hx("#9a5530"),
+                hx("#6f6f6b"),
+            ],
+            free: hx("#e6e6e6"),
+            unindexed: hx("#a9acab"),
         }
     }
 
@@ -124,7 +142,24 @@ impl Palette {
             negative: hx("#e5566f"),
             primary: hx("#ffffff"),
             on_primary: hx("#111111"),
+            categories: [
+                hx("#4a7fbf"),
+                hx("#c98a3d"),
+                hx("#c0638f"),
+                hx("#86a44a"),
+                hx("#8479c4"),
+                hx("#3f9bb8"),
+                hx("#bf7448"),
+                hx("#8a8a85"),
+            ],
+            free: hx("#2e2e2e"),
+            unindexed: hx("#666866"),
         }
+    }
+
+    /// The colour of `category`.
+    pub fn category(&self, category: ve_core::Category) -> Color {
+        self.categories[category as usize]
     }
 
     pub fn of(dark: bool) -> Palette {

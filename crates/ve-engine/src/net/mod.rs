@@ -12,14 +12,16 @@
 //! not read. It is kept per Program (the executable a Process runs) and Destination (the
 //! remote address); see [`traffic`]. A sample keeps the Flows that moved bytes, the top
 //! [`RETAINED`]; the live view lists every one. [`Net::traffic`] sums a Span and
-//! [`NetSample::traffic`] holds one Moment. A Destination's reverse-DNS name is looked up off
-//! the caller's thread ([`Net::destination_name`]).
+//! [`NetSample::traffic`] holds one Moment. A Destination is named by the name a Program asked
+//! DNS for where the requested-names monitor runs ([`requested`], a Permission), else by its
+//! reverse-DNS name looked up off the caller's thread ([`Net::destination_name`]).
 
 #[cfg(target_os = "linux")]
 mod diag;
 pub mod helper;
 mod linux;
 pub mod names;
+pub mod requested;
 pub mod traffic;
 
 pub(crate) use linux::{interface_counters, sockets};
@@ -165,6 +167,9 @@ pub struct Net {
     /// The Owners `owners` found, and when, by executable.
     owners_seen: Mutex<HashMap<Arc<str>, OwnerSeen>>,
     names: names::Names,
+    /// The names Programs asked DNS for, while the requested-names monitor runs.
+    pub(crate) requested: Arc<requested::Requested>,
+    pub(crate) monitor: Mutex<Option<requested::Monitor>>,
     /// The rollups last read for [`Net::traffic`].
     minutes: Mutex<Option<MinuteCache>>,
 }
@@ -191,6 +196,8 @@ impl Net {
             owners,
             owners_seen: Mutex::new(HashMap::new()),
             names: names::Names::reverse_dns(),
+            requested: Arc::default(),
+            monitor: Mutex::new(None),
             minutes: Mutex::new(None),
         }
     }
@@ -364,11 +371,18 @@ impl Net {
         minutes
     }
 
-    /// The reverse-DNS name of Destination `address`, if it was looked up and found. Never
-    /// waits: the first ask starts a lookup on a thread of its own and answers `None` (show the
-    /// address); a later ask answers what it found. Ask only for the rows being shown.
+    /// The name of Destination `address`: the name a Program last asked DNS for that answered
+    /// with it (requested-names monitor), else its reverse-DNS name if it was looked up and
+    /// found. Never waits: the first reverse-DNS ask starts a lookup on a thread of its own and
+    /// answers `None` (show the address); a later ask answers what it found. Ask only for the
+    /// rows being shown.
     pub fn destination_name(&self, address: IpAddr) -> Option<Arc<str>> {
-        self.names.name(address)
+        self.requested.latest(address).or_else(|| self.names.name(address))
+    }
+
+    /// [`Net::destination_name`] at `time` (Unix seconds): the name last asked for up to then.
+    pub fn destination_name_at(&self, address: IpAddr, time: i64) -> Option<Arc<str>> {
+        self.requested.name_at(address, time).or_else(|| self.names.name(address))
     }
 
     /// Whether any recorded second has a network reading: the rail shows Network only then.

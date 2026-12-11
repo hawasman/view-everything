@@ -15,9 +15,9 @@ mod browse;
 mod cleaner;
 mod duplicates;
 mod network;
-mod overview;
+pub mod overview;
 mod performance;
-mod settings;
+pub mod settings;
 mod work;
 
 /// A page as the shell knows it.

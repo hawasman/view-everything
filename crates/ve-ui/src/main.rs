@@ -1,21 +1,27 @@
 //! `view-everything-rune`: the View Everything window on Rune (ADR-0018), built beside ve-app
-//! until Cutover (#105). One window: the shell (title bar with the Query, rail, Inspector,
+//! until Cutover (#105). The main window: the shell (title bar with the Query, rail, Inspector,
 //! Timeline dock, status strip) around one page at a time (`pages`), driven by the same command
-//! list as ve-app (`ve_engine::ui`), from its own keys and from `ve ui`.
+//! list as ve-app (`ve_engine::ui`), from its own keys and from `ve ui`; beside it the Launcher
+//! (`launcher`), which the global shortcut, the tray and `--launcher` open.
 //!
 //! `view-everything-rune --snap out.png --tree tree.json --scene browse` draws a page headless,
-//! with no Engine (see `scenes`).
+//! with no Engine (see `scenes`); `--window launcher --scene launcher` draws the Launcher.
 
 // Release builds on Windows are GUI apps without a console window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod commands;
+mod controls;
+mod hooks;
 mod host;
 mod keys;
+mod launcher;
 mod pages;
+mod remote_form;
 mod scenes;
 mod shell;
 mod state;
+mod table;
 // The tokens and parts every page draws with; pages that later Waves add use the rest.
 #[allow(dead_code)]
 mod theme;
@@ -31,27 +37,55 @@ use crate::state::State;
 
 /// Our flag: start with the tray icon only (a login start). The rest go to Rune.
 const HIDDEN: &str = "--hidden";
+/// Our flag: open the Launcher (the running app's, else this one's once it starts).
+const LAUNCHER: &str = "--launcher";
 
-/// Splits our own `--hidden` from the arguments meant for Rune (`--snap`, `--tree`, ...).
-fn split_args(args: impl IntoIterator<Item = String>) -> (bool, Vec<String>) {
-    let mut hidden = false;
-    let rest = args
-        .into_iter()
-        .filter(|a| {
-            let ours = a == HIDDEN;
-            hidden |= ours;
-            !ours
-        })
-        .collect();
-    (hidden, rest)
+/// The command line: our own flags, and the arguments meant for Rune (`--snap`, `--tree`, ...).
+#[derive(Debug, Default, PartialEq)]
+struct Flags {
+    hidden: bool,
+    launcher: bool,
+    rune: Vec<String>,
+}
+
+fn split_args(args: impl IntoIterator<Item = String>) -> Flags {
+    let mut flags = Flags::default();
+    for a in args {
+        match a.as_str() {
+            HIDDEN => flags.hidden = true,
+            LAUNCHER => flags.launcher = true,
+            _ => flags.rune.push(a),
+        }
+    }
+    flags
+}
+
+/// `--launcher` with the app running: asks it to open its Launcher and exits. With none running
+/// (nothing answers on the engine socket), returns, and this launch starts the app in the tray
+/// and opens its own Launcher.
+fn ask_running_app_for_launcher() {
+    use ve_engine::socket::{self, Client};
+    let Some(path) = socket::path() else { return };
+    match Client::connect(&path).and_then(|mut app| app.call("launcher", Default::default())) {
+        Ok(_) => std::process::exit(0),
+        Err(e) if e.is_not_running() => {}
+        // Something answers (another version, a hung app): not a case for "not running".
+        Err(e) => {
+            eprintln!("View Everything is running but did not open its Launcher: {e}");
+            std::process::exit(1)
+        }
+    }
 }
 
 fn main() {
-    let (hidden, rune_args) = split_args(std::env::args().skip(1));
+    let flags = split_args(std::env::args().skip(1));
     // The portal and the window manager match the window to the app's desktop file by this id.
     rune::set_app_id(ve_ui_model::APP_ID);
     let headless = rune::is_headless();
-    let login = hidden || ve_ui_model::autostart::started_at_login();
+    if flags.launcher && !headless {
+        ask_running_app_for_launcher();
+    }
+    let login = flags.hidden || flags.launcher || ve_ui_model::autostart::started_at_login();
 
     let mut problems = Vec::new();
     let listener = if headless {
@@ -67,13 +101,16 @@ fn main() {
         problems.push(format!("Category overrides ignored: {e}"));
         ve_core::CategoryMap::builtin()
     });
+    let launcher_categories = categories.clone();
 
     let spec = AppSpec {
         scenes: scenes::SCENES,
+        setup: Some(hooks::setup),
+        poll: Some(hooks::poll),
         ..AppSpec::new(ve_ui_model::APP_NAME, theme::WINDOW, State::default, shell::view)
     };
     let mut app = App::new(spec)
-        .args(rune_args)
+        .args(flags.rune)
         .titlebar(shell::titlebar::spec())
         .color_scheme(theme::scheme(settings.theme))
         .window_options(WindowOptions::default().min_size(theme::WINDOW_MIN))
@@ -83,21 +120,34 @@ fn main() {
     }
     let handle = app.handle();
 
-    // A headless run draws its scene: no Engine, no socket, no tray.
+    // A headless run draws its scene: no Engine, no socket, no tray, no shortcut.
     let engine = (!headless).then(|| {
         let sampler = host::Sampler::default();
         let engine = host::start_engine(&settings, categories, sampler.repaint());
         sampler.run(engine.clone(), handle.clone());
-        if let Some(listener) = listener {
-            host::serve(listener, engine.clone(), handle.clone());
-        }
+        pages::overview::start(engine.clone(), handle.clone());
         engine
     });
+    let (launcher, _) = app.window(launcher::window(
+        settings.theme,
+        launcher_categories,
+        engine.clone(),
+        handle.clone(),
+    ));
+    if let (Some(engine), Some(listener)) = (&engine, listener) {
+        host::serve(listener, engine.clone(), handle.clone(), launcher.clone());
+    }
     let tray = if headless {
         None
     } else {
-        tray::start(handle.clone()).inspect_err(|e| eprintln!("No tray icon: {e}")).ok()
+        launcher::bind_shortcut(&settings.launcher_shortcut, launcher.clone());
+        tray::start(handle.clone(), launcher.clone())
+            .inspect_err(|e| eprintln!("No tray icon: {e}"))
+            .ok()
     };
+    if flags.launcher && !headless {
+        launcher::toggle(&launcher);
+    }
     // Closing the window keeps the app in the tray only when there is a tray to reopen it from.
     if tray.is_some() && settings.keep_in_tray {
         app = app.keep_running();
@@ -107,9 +157,11 @@ fn main() {
     }
 
     let theme = settings.theme;
+    let has_tray = tray.is_some();
     let shared = engine.clone();
     app.init(move || State {
         theme,
+        settings: pages::settings::SettingsPage::new(settings.clone(), has_tray, shared.as_ref().map(|_| handle.clone())),
         engine: shared.clone(),
         startup_problems: problems.clone(),
         ..State::default()
@@ -128,11 +180,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hidden_is_ours_and_the_rest_goes_to_rune() {
-        let args = ["--snap", "a.png", "--hidden", "--settle"].map(String::from);
-        let (hidden, rest) = split_args(args);
-        assert!(hidden);
-        assert_eq!(rest, ["--snap", "a.png", "--settle"]);
-        assert!(!split_args(["--settle".to_owned()]).0);
+    fn hidden_and_launcher_are_ours_and_the_rest_goes_to_rune() {
+        let args = ["--snap", "a.png", "--hidden", "--settle", "--launcher"].map(String::from);
+        let flags = split_args(args);
+        assert!(flags.hidden && flags.launcher);
+        assert_eq!(flags.rune, ["--snap", "a.png", "--settle"]);
+        assert_eq!(
+            split_args(["--settle".to_owned()]),
+            Flags {
+                rune: vec!["--settle".into()],
+                ..Flags::default()
+            }
+        );
     }
 }

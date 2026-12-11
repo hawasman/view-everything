@@ -20,12 +20,17 @@ pub struct State {
     pub selection: Option<Selection>,
     pub moment: Moment,
     pub theme: ThemeChoice,
+    pub settings: crate::pages::settings::SettingsPage,
     /// The newest reading of the Engine.
     pub reading: Reading,
     /// Problems found at startup (Settings, the engine socket), shown in the status strip.
     pub startup_problems: Vec<String>,
     /// `None` in a headless run: scenes fill [`State::reading`] instead.
     pub engine: Option<Arc<Engine>>,
+    /// The `table` scene's 200,000 rows (`table::demo`); `None` everywhere else.
+    pub table_demo: Option<crate::table::Table>,
+    /// The Overview's reading and its Recently modified Query editor.
+    pub overview: crate::pages::overview::OverviewState,
 }
 
 impl Default for State {
@@ -37,9 +42,12 @@ impl Default for State {
             selection: None,
             moment: Moment::Live,
             theme: ThemeChoice::System,
+            settings: Default::default(),
             reading: Reading::default(),
             startup_problems: Vec::new(),
             engine: None,
+            table_demo: None,
+            overview: Default::default(),
         }
     }
 }
@@ -84,6 +92,7 @@ pub struct Reading {
     /// Performance and Network appear in the rail once they have data (ADR-0015).
     pub has_performance: bool,
     pub has_network: bool,
+    pub settings: crate::pages::settings::Reading,
     /// When the reading was taken, Unix seconds.
     pub now: i64,
 }
@@ -136,6 +145,7 @@ impl Reading {
             locations: index.volumes().count(),
             has_performance: engine.perf.has_samples(),
             has_network: engine.net.has_samples(),
+            settings: crate::pages::settings::Reading::read(engine, &index, chrono::Utc::now().timestamp()),
             now: chrono::Utc::now().timestamp(),
         }
     }
