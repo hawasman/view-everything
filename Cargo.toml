@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ve-core", "crates/ve-scan", "crates/ve-engine", "crates/ve-app", "crates/ve-ui-model", "crates/ve-cli", "crates/ve-fanotify", "crates/spike-rune", "crates/spike-tray"]
+members = ["crates/ve-core", "crates/ve-scan", "crates/ve-engine", "crates/ve-app", "crates/ve-ui-model", "crates/ve-cli", "crates/ve-fanotify", "crates/spike-rune", "crates/spike-tray", "crates/spike-treemap"]
 
 [workspace.package]
 version = "0.3.0-rc.1"
