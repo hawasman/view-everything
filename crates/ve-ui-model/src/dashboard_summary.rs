@@ -519,10 +519,9 @@ pub fn talker(table: &ve_engine::net::Connections) -> Option<Talker> {
 }
 
 /// What is talking, from the Network Module's last hour: the busiest interface, how many
-/// connections were open in that hour, and the Process that moved the most bytes over TCP in
-/// it, which the line inspects; where traffic per Process was not read, `talker`, the process
-/// holding the most open now. Its severity is that interface's average throughput against
-/// [`REFERENCE_RATE`].
+/// connections were open in that hour, and the Program that moved the most bytes in it; where
+/// Traffic was not read, `talker`, the process holding the most open now, which the line
+/// inspects. Its severity is that interface's average throughput against [`REFERENCE_RATE`].
 pub fn talking_answer(net: &ve_engine::net::Summary, talker: Option<Talker>) -> Answer {
     if net.seconds == 0 {
         return Answer {
@@ -558,13 +557,10 @@ pub fn talking_answer(net: &ve_engine::net::Summary, talker: Option<Talker>) -> 
         None => (0., "nothing moved in the last hour".to_owned()),
     };
     let mut text = format!("{busiest} · {connections}");
-    let inspect = if let Some(top) = net.top_process() {
-        text.push_str(&format!(
-            " · {} moved the most over TCP, {}",
-            top.name,
-            crate::format::size(top.moved())
-        ));
-        Some(top.id)
+    // A Program is no one Process, so naming it inspects nothing (the Network page lists it).
+    let inspect = if let Some(top) = net.top_program() {
+        text.push_str(&format!(" · {} moved the most, {}", top.label(), crate::format::size(top.moved())));
+        None
     } else if let Some(t) = &talker {
         text.push_str(&format!(
             " · {} holds the most open, {}",
@@ -847,7 +843,7 @@ mod tests {
                 last_seen: 0,
             }],
             connections: None,
-            processes: None,
+            traffic: None,
         }
     }
 
@@ -948,29 +944,38 @@ mod tests {
     }
 
     #[test]
-    fn the_talking_answer_names_and_opens_the_process_that_moved_the_most_bytes() {
-        use ve_engine::net::ProcessTraffic;
-        let rsync = ve_engine::perf::ProcessId { pid: 30, start: 4 };
-        let traffic = |pid, name: &str, received, sent| ProcessTraffic {
-            id: ve_engine::perf::ProcessId { pid, start: 4 },
-            name: name.into(),
+    fn the_talking_answer_names_the_program_that_moved_the_most_bytes() {
+        use ve_engine::net::{ProgramTraffic, SpanTraffic};
+        let traffic = |program: &str, owner: Option<&str>, received, sent| ProgramTraffic {
+            program: program.into(),
+            owner: owner.map(Into::into),
             received,
             sent,
+            destinations: Vec::new(),
         };
         let mut hour = net(10, 1_000);
-        hour.processes = Some(vec![traffic(30, "rsync", 0, 3 * 1024 * 1024), traffic(9, "firefox", 2_000, 0)]);
-        // The process holding the most connections is not the one moving the most bytes.
+        hour.traffic = Some(SpanTraffic {
+            programs: vec![
+                traffic("/usr/bin/rsync", None, 0, 3 * 1024 * 1024),
+                traffic("/opt/firefox/firefox", Some("Firefox"), 2_000, 0),
+            ],
+            other: Default::default(),
+        });
+        // The process holding the most connections is not the Program moving the most bytes.
         let holder = Talker {
             id: ve_engine::perf::ProcessId { pid: 9, start: 4 },
             name: "firefox".into(),
             connections: 12,
         };
         let answer = talking_answer(&hour, Some(holder.clone()));
-        assert!(answer.text.ends_with("· rsync moved the most over TCP, 3.00 MB"), "{}", answer.text);
-        assert_eq!(answer.inspect, Some(crate::inspected::Inspected::Process(rsync)));
+        assert!(answer.text.ends_with("· /usr/bin/rsync moved the most, 3.00 MB"), "{}", answer.text);
+        assert_eq!(answer.inspect, None, "a Program is no Process to inspect");
 
-        // Where nothing moved over TCP, the holder of the most connections is named instead.
-        hour.processes = Some(vec![traffic(30, "rsync", 0, 0)]);
+        // Where nothing moved, the holder of the most connections is named instead.
+        hour.traffic = Some(SpanTraffic {
+            programs: vec![traffic("/usr/bin/rsync", None, 0, 0)],
+            other: Default::default(),
+        });
         assert!(
             talking_answer(&hour, Some(holder))
                 .text

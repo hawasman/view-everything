@@ -1,0 +1,13 @@
+# Snapshots of the COUNTS map, one second apart: step pid protocol address received sent program
+# systemd-resolved (another user's) asks DNS over UDP; firefox streams over TCP and QUIC (UDP);
+# a local loopback stream is no network traffic.
+0 412 udp 1.1.1.1 0 76 /usr/lib/systemd/systemd-resolved
+0 2210 tcp 2606:4700::6810:84e5 18240 1530 /usr/lib/firefox/firefox
+0 2210 tcp ::1 900 900 /usr/lib/firefox/firefox
+1 412 udp 1.1.1.1 140 152 /usr/lib/systemd/systemd-resolved
+1 2210 tcp 2606:4700::6810:84e5 18240 1530 /usr/lib/firefox/firefox
+1 2210 udp 142.250.74.110 120000 3400 /usr/lib/firefox/firefox
+1 2210 tcp ::1 1900 1900 /usr/lib/firefox/firefox
+2 412 udp 1.1.1.1 140 152 /usr/lib/systemd/systemd-resolved
+2 2210 tcp 2606:4700::6810:84e5 20000 1600 /usr/lib/firefox/firefox
+2 2210 udp ::ffff:142.250.74.110 250000 6900 /usr/lib/firefox/firefox

@@ -5,7 +5,7 @@
 //! bytes, the oldest log dropped first. A member cut short by a crash ends its log there.
 
 use super::{ProcessId, Processes, Reading, SPAN, Sample};
-use crate::net::{Connections, ProcessTraffic, Traffic};
+use crate::net::{Bytes, Connections, Flow, Traffic};
 use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
@@ -22,8 +22,11 @@ pub const CAP: u64 = 200 * 1024 * 1024;
 /// How long per-minute rollups are kept: 30 days.
 pub const MINUTES_SPAN: i64 = 30 * 86_400;
 
-/// The processes a rollup keeps, by CPU and by bytes moved, the busiest first.
+/// The processes a rollup keeps, by CPU.
 const TOP: usize = 10;
+
+/// The Program and Destination pairs a rollup keeps, by bytes moved.
+const TOP_FLOWS: usize = 20;
 
 const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
@@ -52,8 +55,14 @@ pub struct Minute {
     pub sent: Option<u64>,
     /// The busiest processes: mean CPU share over the minute's process tables.
     pub processes: Vec<MinuteProcess>,
-    /// The Processes that moved the most bytes over the minute.
-    pub traffic: Vec<ProcessTraffic>,
+    /// The Programs and Destinations that moved the most bytes over the minute, from the
+    /// traffic tables read in it; `None` when none was read (or in a log written before Traffic
+    /// was kept per Program).
+    #[serde(default)]
+    pub flows: Option<Vec<Flow>>,
+    /// What the other Programs and Destinations moved.
+    #[serde(default)]
+    pub other: Bytes,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -457,6 +466,7 @@ pub(crate) fn roll_up(minute: i64, samples: &[Arc<Sample>]) -> Option<Minute> {
             }
         }
         if let Reading::Value(table) = &s.traffic
+            && (minute..minute + 60).contains(&table.time)
             && traffic.last().is_none_or(|l| !Arc::ptr_eq(l, table))
         {
             traffic.push(table.clone());
@@ -473,8 +483,10 @@ pub(crate) fn roll_up(minute: i64, samples: &[Arc<Sample>]) -> Option<Minute> {
         .collect();
     processes.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(a.id.cmp(&b.id)));
     processes.truncate(TOP);
-    let mut traffic = crate::net::totals(&traffic).unwrap_or_default();
-    traffic.truncate(TOP);
+    let (flows, other) = match crate::net::roll_up(&traffic, TOP_FLOWS) {
+        Some((flows, other)) => (Some(flows), other),
+        None => (None, Bytes::default()),
+    };
     Some(Minute {
         time: minute,
         seconds: samples.len() as u32,
@@ -486,6 +498,7 @@ pub(crate) fn roll_up(minute: i64, samples: &[Arc<Sample>]) -> Option<Minute> {
         received,
         sent,
         processes,
-        traffic,
+        flows,
+        other,
     })
 }
