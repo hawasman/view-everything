@@ -7563,6 +7563,7 @@ version = "0.3.0-rc.1"
 dependencies = [
  "chrono",
  "dirs 7.0.0",
+ "flate2",
  "getrandom 0.3.4",
  "libc",
  "parking_lot 0.13.0",
