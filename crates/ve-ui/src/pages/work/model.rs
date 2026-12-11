@@ -32,6 +32,8 @@ pub struct TaskRow {
     pub outcome: Option<Outcome>,
     /// Finished and failed with a Retry.
     pub retry: bool,
+    /// Runs at background priority (the app started it).
+    pub background: bool,
 }
 
 impl TaskRow {
@@ -50,6 +52,7 @@ impl TaskRow {
             paused: t.paused,
             outcome: t.outcome.clone(),
             retry: t.retry.is_some(),
+            background: t.background,
         }
     }
 
@@ -338,12 +341,21 @@ pub fn applied_note(p: &Proposal) -> String {
     if said.is_empty() {
         said.push("nothing moved".to_owned());
     }
-    if !o.failed.is_empty() {
-        said.push(format!("{} could not be changed", rows_counted(p.change, o.failed.len())));
-    }
     note.push_str(": ");
     note.push_str(&said.join(", "));
     note.push('.');
+    // As `ve proposals --apply` reports them: each row left out or not changed, and why.
+    let failed = if p.change == Change::Clean {
+        "Could not clean"
+    } else {
+        "Could not move"
+    };
+    for d in &o.dropped {
+        note.push_str(&format!(" Left out {}: {}.", d.path.display(), d.why.text()));
+    }
+    for f in &o.failed {
+        note.push_str(&format!(" {failed} {}: {}.", f.path.display(), f.error));
+    }
     note
 }
 
@@ -436,6 +448,7 @@ mod tests {
             paused: true,
             outcome: None,
             retry: false,
+            background: true,
         };
         assert_eq!(t.progress().as_deref(), Some("5 of 10 Entries read"));
         assert_eq!(t.fraction(), Some(0.5));

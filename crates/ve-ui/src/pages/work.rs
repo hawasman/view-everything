@@ -118,7 +118,7 @@ impl WorkState {
     /// Opens `proposal` on the page, every row ticked.
     pub fn open(&mut self, proposal: Proposal) {
         let review = Review::new(proposal);
-        let mut t = Table::new("work/proposed", PROPOSED, Arc::new(ProposedRows(review.clone()))).with_hooks(table::Hooks {
+        let mut t = Table::new("work/proposed", PROPOSED, ProposedRows::new(review.clone())).with_hooks(table::Hooks {
             activate: Some(|s, id, _| toggle(s, &[id])),
             ..Default::default()
         });
@@ -154,15 +154,21 @@ fn close(s: &mut State) {
 /// Ticks or unticks the rows `ids` of the open Proposal.
 fn toggle(s: &mut State, ids: &[u32]) {
     let me = &mut s.work;
+    // What is being applied stays as it was confirmed.
+    if me.busy.is_some() {
+        return;
+    }
     let Some(review) = &mut me.review else { return };
     review.toggle(ids);
     if let Some(t) = &mut me.proposed {
-        t.set_rows(Arc::new(ProposedRows(review.clone())));
+        t.set_rows(ProposedRows::new(review.clone()));
     }
 }
 
 /// What came back from a thread: a reading, or an answer to the open Proposal.
 enum Answer {
+    /// The thread could not start.
+    Failed(String),
     Checked(Result<Check, String>),
     Applied(Result<Proposal, String>),
     Dismissed(Result<Proposal, String>),
@@ -195,7 +201,7 @@ fn later(name: &str, work: impl FnOnce() -> Answer + Send + 'static) {
         wake();
     });
     if let Err(e) = spawned {
-        *ANSWER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Answer::Checked(Err(e.to_string())));
+        *ANSWER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Answer::Failed(e.to_string()));
     }
 }
 
@@ -215,6 +221,7 @@ pub fn poll(s: &mut State) -> bool {
     if let Some(snap) = FETCHED.lock().unwrap_or_else(|e| e.into_inner()).take() {
         me.fetching = false;
         if !me.loaded || snap != me.snap {
+            crate::tray::show_work(snap.paused() > 0, snap.pending().count());
             me.show(snap);
             changed = true;
         }
@@ -240,6 +247,7 @@ pub fn poll(s: &mut State) -> bool {
 fn answered(s: &mut State, answer: Answer) {
     let me = &mut s.work;
     me.busy = None;
+    let open = me.review.as_ref().map(|r| r.proposal.id);
     match answer {
         Answer::Checked(Ok(check)) => match &me.review {
             Some(review) if review.proposal.id == check.proposal.id => me.confirm = Some(Confirm::new(check, review)),
@@ -247,13 +255,17 @@ fn answered(s: &mut State, answer: Answer) {
         },
         Answer::Applied(Ok(p)) => {
             me.note = Some(model::applied_note(&p));
-            close(s);
+            if open == Some(p.id) {
+                close(s);
+            }
         }
         Answer::Dismissed(Ok(p)) => {
             me.note = Some(format!("Dismissed Proposal {} from {}: nothing moved.", p.id, p.agent));
-            close(s);
+            if open == Some(p.id) {
+                close(s);
+            }
         }
-        Answer::Checked(Err(e)) | Answer::Applied(Err(e)) | Answer::Dismissed(Err(e)) => me.note = Some(e),
+        Answer::Failed(e) | Answer::Checked(Err(e)) | Answer::Applied(Err(e)) | Answer::Dismissed(Err(e)) => me.note = Some(e),
     }
     // The next poll reads the Proposals again.
     s.work.asked = None;
@@ -311,7 +323,8 @@ impl Rows for LocationRows {
         let r = &self.0[id as usize];
         match col {
             0 => Cow::Borrowed(&r.name),
-            _ if !r.online => Cow::Owned(format!("{} · Offline Volume", r.state).replace("Offline · Offline Volume", "Offline Volume")),
+            _ if !r.online && r.state == "Offline" => Cow::Borrowed("Offline Volume"),
+            _ if !r.online => Cow::Owned(format!("{} · Offline Volume", r.state)),
             _ => Cow::Borrowed(&r.state),
         }
     }
@@ -345,8 +358,15 @@ impl Rows for LocationRows {
     }
 }
 
-/// The open Proposal's rows: row `id` is `proposal.rows[id]`.
-struct ProposedRows(Review);
+/// The open Proposal's rows: row `id` is `proposal.rows[id]`; the largest size, for the bars.
+struct ProposedRows(Review, u64);
+
+impl ProposedRows {
+    fn new(review: Review) -> Arc<ProposedRows> {
+        let largest = review.proposal.rows.iter().map(|r| r.on_disk_size).max().unwrap_or(0);
+        Arc::new(ProposedRows(review, largest))
+    }
+}
 
 impl Rows for ProposedRows {
     fn len(&self) -> usize {
@@ -364,8 +384,7 @@ impl Rows for ProposedRows {
     }
 
     fn bar(&self, id: u32) -> f32 {
-        let largest = self.0.proposal.rows.iter().map(|r| r.on_disk_size).max().unwrap_or(0);
-        match largest {
+        match self.1 {
             0 => 0.0,
             n => self.0.proposal.rows[id as usize].on_disk_size as f32 / n as f32,
         }
@@ -409,19 +428,23 @@ fn facts(s: &State) -> Vec<(String, String)> {
             let Some(t) = snap.running.iter().chain(&snap.finished).find(|t| t.id.to_string() == sel.id) else {
                 return Vec::new();
             };
+            let state = match (t.mark().0, t.paused) {
+                ("", true) => ve_engine::tasks::PAUSED,
+                ("", false) => "Running",
+                (mark, _) => mark,
+            };
             let mut facts = vec![
+                fact("State", state.to_owned()),
                 fact("Kind", t.kind.to_owned()),
                 fact("Started by", t.started_by.to_owned()),
+                fact("Priority", if t.background { "Background" } else { "Normal" }.to_owned()),
                 fact("Time", model::duration_text(t.elapsed)),
             ];
             facts.extend(t.progress().map(|p| fact("Progress", p)));
-            if t.paused {
-                facts.push(fact("State", ve_engine::tasks::PAUSED.to_owned()));
-            }
-            match t.mark() {
-                ("", _) => {}
-                (mark, "") => facts.push(fact("Outcome", mark.to_owned())),
-                (mark, note) => facts.push(fact("Outcome", format!("{mark}: {note}"))),
+            if let (_, note) = t.mark()
+                && !note.is_empty()
+            {
+                facts.push(fact("Outcome", note.to_owned()));
             }
             facts
         }
@@ -512,7 +535,12 @@ fn proposals_view(snap: &Snapshot, now: i64, p: &Palette) -> Option<El> {
         .child(text("Proposals").font(theme::SECTION).color(p.text));
     for proposal in snap.pending() {
         let id = proposal.id;
-        let lapses = (proposal.lapses_at - now).max(0) / 3600;
+        let left = (proposal.lapses_at - now).max(0) as u64;
+        let lapses = if left < 3600 {
+            format!("{} min", left.div_ceil(60))
+        } else {
+            format!("{} h", left.div_ceil(3600))
+        };
         c = c.child(
             row()
                 .key(format!("work/proposal/{id}"))
@@ -534,7 +562,7 @@ fn proposals_view(snap: &Snapshot, now: i64, p: &Palette) -> Option<El> {
                                 .color(p.warning),
                         )
                         .child(text(proposal.reason.as_str()).w_full().wrap().font(theme::BODY).color(p.text))
-                        .child(caption(&format!("Proposal {id} · lapses unanswered in {lapses} h"), p)),
+                        .child(caption(&format!("Proposal {id} · lapses unanswered in {lapses}"), p)),
                 )
                 .child(widgets::button(
                     &format!("work/proposal/{id}/review"),
@@ -589,7 +617,7 @@ fn review_view(s: &State, review: &Review, p: &Palette) -> El {
             "work/review/back",
             "Back",
             Kind::Ghost,
-            false,
+            s.work.busy.is_some(),
             p,
             |s: &mut State, _: &mut Tx| close(s),
         ))
@@ -597,7 +625,7 @@ fn review_view(s: &State, review: &Review, p: &Palette) -> El {
             "work/review/tick",
             tick_label,
             Kind::Secondary,
-            selected.is_empty(),
+            selected.is_empty() || busy,
             p,
             |s: &mut State, _: &mut Tx| {
                 let ids: Vec<u32> = s.work.proposed.as_ref().map(|t| t.selected_ids().collect()).unwrap_or_default();
@@ -878,6 +906,7 @@ pub fn scene(s: &mut State) {
         paused: false,
         outcome: None,
         retry: false,
+        background: by == "Started by the app",
     };
     let app = "Started by the app";
     let you = "Started by you";

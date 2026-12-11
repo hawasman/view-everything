@@ -129,8 +129,24 @@ fn work_block(s: &State, p: &Palette) -> El {
                 .key("rail/work/tasks")
                 .font(theme::SMALL)
                 .color(if paused > 0 { p.warning } else { p.muted }),
-        )
-        .child(text(locations.as_str()).font(theme::SMALL).color(p.muted));
+        );
+    // The first running Task, as rc.1: its progress and label.
+    if let Some(t) = work.running.first() {
+        if let Some(f) = t.fraction() {
+            block = block.child(
+                row()
+                    .key("rail/work/progress")
+                    .w_full()
+                    .h(theme::TIGHT)
+                    .radius(theme::TIGHT / 2.0)
+                    .fill(p.rule)
+                    .clip_x()
+                    .child(el().h_full().w_frac(f).fill(if t.paused { p.muted } else { p.accent })),
+            );
+        }
+        block = block.child(text(t.label.as_str()).key("rail/work/first").font(theme::SMALL).color(p.muted));
+    }
+    block = block.child(text(locations.as_str()).font(theme::SMALL).color(p.muted));
     if waiting > 0 {
         let words = if waiting == 1 {
             "1 Proposal waiting".to_owned()
