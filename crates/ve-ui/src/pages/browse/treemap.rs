@@ -120,15 +120,15 @@ impl TreemapState {
     }
 }
 
-/// The colour of an Owner kind (or of no Owner): the Category colours, as rc.1 had them.
+/// The colour of an Owner kind (or of no Owner): Category colours, as rc.1 had them.
 pub fn owner_colour(p: &Palette, kind: Option<OwnerKind>) -> Color {
-    p.categories[match kind {
-        Some(OwnerKind::System) => 1,
-        Some(OwnerKind::Program) => 0,
-        Some(OwnerKind::Game) => 3,
-        Some(OwnerKind::Project) => 2,
-        None => 7,
-    }]
+    p.category(match kind {
+        Some(OwnerKind::System) => Category::Image,
+        Some(OwnerKind::Program) => Category::Video,
+        Some(OwnerKind::Game) => Category::Archive,
+        Some(OwnerKind::Project) => Category::Audio,
+        None => Category::Other,
+    })
 }
 
 /// A tile's colour under the colouring.
@@ -139,21 +139,11 @@ fn hue(p: &Palette, by: ColourBy, t: &Tile) -> Color {
     }
 }
 
-/// A colour muted for a tile `level` folders deep: a little less saturated, then one step
-/// lighter (dark theme) or darker (light theme) per level, up to 5 steps.
-fn shade(color: Color, level: u8, dark: bool) -> Color {
+/// A colour muted for a tile `level` folders deep: a little toward the muted ink, then one step
+/// toward the text colour (lighter in dark, darker in light) per level, up to 5 steps.
+fn shade(color: Color, level: u8, p: &Palette) -> Color {
     let step = f32::from(level.saturating_sub(1).min(4));
-    let grey = color.luminance();
-    let muted = color.mix(
-        Color {
-            r: grey,
-            g: grey,
-            b: grey,
-            a: 1.0,
-        },
-        0.2,
-    );
-    muted.mix(if dark { Color::WHITE } else { Color::BLACK }, 0.04 * step)
+    color.mix(p.muted, 0.15).mix(p.text, 0.04 * step)
 }
 
 /// What a tile paints: an "N more" tile a muted grey, a subdivided folder a faint tint of its
@@ -165,7 +155,7 @@ fn fill(p: &Palette, by: ColourBy, t: &Tile) -> Color {
     } else if t.subdivided {
         p.free.mix(hue(p, by, t), 0.14 + 0.025 * step)
     } else {
-        shade(hue(p, by, t), t.level, p.dark)
+        shade(hue(p, by, t), t.level, p)
     }
 }
 
@@ -871,12 +861,12 @@ mod tests {
 
     #[test]
     fn colours_follow_the_colouring_and_deeper_tiles_shade() {
-        let p = Palette::dark();
-        assert_eq!(owner_colour(&p, Some(OwnerKind::Program)), p.categories[0]);
-        assert_ne!(owner_colour(&p, None), owner_colour(&p, Some(OwnerKind::Game)));
-        let c = p.category(Category::Video);
-        assert_ne!(shade(c, 1, true), shade(c, 3, true));
-        assert!(shade(c, 4, true).luminance() > shade(c, 1, true).luminance());
-        assert!(shade(c, 4, false).luminance() < shade(c, 1, false).luminance());
+        let (dark, light) = (Palette::dark(), Palette::light());
+        assert_eq!(owner_colour(&dark, Some(OwnerKind::Program)), dark.category(Category::Video));
+        assert_ne!(owner_colour(&dark, None), owner_colour(&dark, Some(OwnerKind::Game)));
+        let c = dark.category(Category::Video);
+        assert!(shade(c, 4, &dark).luminance() > shade(c, 1, &dark).luminance());
+        let c = light.category(Category::Video);
+        assert!(shade(c, 4, &light).luminance() < shade(c, 1, &light).luminance());
     }
 }
