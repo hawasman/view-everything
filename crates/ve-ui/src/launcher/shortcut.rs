@@ -75,6 +75,30 @@ pub enum Refusal {
 /// The registration held now, released before the next one. Binds run one at a time.
 static BOUND: Mutex<Option<ShortcutId>> = Mutex::new(None);
 
+/// The keys last asked for and what the desktop made of them, for the Launcher's hint.
+static LAST: Mutex<Option<(String, Status)>> = Mutex::new(None);
+
+fn remember(asked: &str, status: &Status) {
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((asked.to_owned(), status.clone()));
+}
+
+/// What the Launcher's hint says while its shortcut does not (yet) work: `None` once it does,
+/// or before it was asked for (a headless run). Until the desktop confirms the binding the
+/// hint never says the keys work (#164).
+pub fn hint() -> Option<String> {
+    let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let (asked, status) = last.as_ref()?;
+    hint_for(asked, status)
+}
+
+fn hint_for(asked: &str, status: &Status) -> Option<String> {
+    match status {
+        Status::Active(_) => None,
+        Status::Pending => Some(format!("Waiting for your desktop to approve {asked}: answer its shortcut dialog")),
+        _ => Some(format!("{asked} may not open the Launcher: Settings → Launcher says why")),
+    }
+}
+
 /// `text` (as Settings writes it, `Alt+Space`) the way Rune parses accelerators (`alt+space`).
 pub fn trigger(text: &str) -> Result<String, String> {
     Keys::parse(text).map(|keys| keys.to_string().to_ascii_lowercase())
@@ -87,6 +111,12 @@ pub fn trigger(text: &str) -> Result<String, String> {
 /// changed it (not a startup), so where the desktop keeps the binding itself, or another binding
 /// holds the keys, its shortcut settings open to make the change there.
 pub fn bind(text: &str, launcher: AppHandle<Launcher>, changed: bool, report: impl Fn(Status) + Send + 'static) {
+    let asked = Keys::parse(text).map(|k| k.to_string()).unwrap_or_else(|_| text.to_owned());
+    let remembered = asked.clone();
+    let report = move |status: Status| {
+        remember(&remembered, &status);
+        report(status);
+    };
     let refused = |reason: String| Status::Refused(Refusal::Other(reason));
     let trigger = match trigger(text) {
         Ok(trigger) => trigger,
@@ -96,7 +126,6 @@ pub fn bind(text: &str, launcher: AppHandle<Launcher>, changed: bool, report: im
         Ok(shortcut) => shortcut,
         Err(e) => return report(refused(format!("Rune cannot read {trigger}: {e}"))),
     };
-    let asked = Keys::parse(text).map(|k| k.to_string()).unwrap_or_else(|_| text.to_owned());
     report(Status::Pending);
     let spawned = thread::Builder::new().name("launcher-shortcut".into()).spawn(move || {
         let mut bound = BOUND.lock().unwrap_or_else(|e| e.into_inner());
@@ -185,7 +214,9 @@ pub fn recheck(text: &str, report: impl FnOnce(Status) + Send + 'static) {
     };
     let spawned = thread::Builder::new().name("launcher-shortcut".into()).spawn(move || {
         if holder(&asked).is_some() {
-            report(on_portal(&asked, false));
+            let status = on_portal(&asked, false);
+            remember(&asked, &status);
+            report(status);
         }
     });
     if let Err(e) = spawned {
@@ -445,6 +476,26 @@ mod tests {
         assert_eq!(qt_key("F12"), Some(0x0100_003b));
         assert_eq!(qt_key("Alt+Enter"), Some(0x0900_0004));
         assert_eq!(qt_key("Alt+F99"), None);
+    }
+
+    #[test]
+    fn the_launcher_hint_never_says_an_unconfirmed_shortcut_works() {
+        let keys = "Ctrl+Alt+Space";
+        assert_eq!(hint_for(keys, &Status::Active(keys.into())), None);
+        assert_eq!(
+            hint_for(keys, &Status::Pending).as_deref(),
+            Some("Waiting for your desktop to approve Ctrl+Alt+Space: answer its shortcut dialog")
+        );
+        for status in [
+            Status::Unconfirmed(keys.into()),
+            Status::Refused(Refusal::Declined),
+            Status::InDesktop {
+                asked: keys.into(),
+                settings_opened: false,
+            },
+        ] {
+            assert!(hint_for(keys, &status).is_some_and(|h| h.contains("may not open")), "{status:?}");
+        }
     }
 
     #[test]

@@ -837,8 +837,8 @@ mod tests {
                 settings_opened: opened,
             })
         };
-        let says = |status: &ShortcutStatus| sections::launcher_status(status, &p).0;
-        assert_eq!(says(&ShortcutStatus::Pending), "Asking the desktop for the shortcut…");
+        let says = |status: &ShortcutStatus| sections::launcher_status(status, "Ctrl+Alt+Space", &p).0;
+        assert!(says(&ShortcutStatus::Pending).starts_with("Waiting for your desktop to approve Ctrl+Alt+Space"));
         assert_eq!(
             says(&ShortcutStatus::Active("Ctrl+Alt+Space".into())),
             "Ctrl+Alt+Space opens the Launcher from any app"
