@@ -537,23 +537,7 @@ fn view(s: &State, cx: &mut Cx<State>, p: &Palette) -> El {
         .gap(theme::INNER)
         .children(empty)
         .children(capped)
-        .child(
-            col()
-                .key("browse/list")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                // Delete, which the table leaves, moves the selection to the Trash through the
-                // shared confirmation, as the context menu's Move to Trash… does (#151).
-                .on_key(|s: &mut State, ev: &KeyEvent, _: &mut Tx| {
-                    if ev.key != Key::Delete || ev.mods.cmd || ev.mods.alt {
-                        return false;
-                    }
-                    trash_selection(s);
-                    true
-                })
-                .child(list),
-        )
+        .child(col().key("browse/list").w_full().grow(1.0).min_h(0.0).child(list))
         .child(categories::view(s, p));
     let open = b.filters.open;
     let side = row()
@@ -583,6 +567,17 @@ fn view(s: &State, cx: &mut Cx<State>, p: &Palette) -> El {
         .min_h(0.0)
         .gap(theme::GAP)
         .child(lists)
+        // Delete, which the table leaves, moves the selection to the Trash through the shared
+        // confirmation, as the context menu's Move to Trash… does (#151). On the body, not the
+        // lists: a click on the Treemap selects in the lists and focuses this (the nearest
+        // ancestor with `on_key`), so Delete acts on a Treemap selection too (#163).
+        .on_key(|s: &mut State, ev: &KeyEvent, _: &mut Tx| {
+            if ev.key != Key::Delete || ev.mods.cmd || ev.mods.alt {
+                return false;
+            }
+            trash_selection(s);
+            true
+        })
         .child(side);
     let mut page = col()
         .key("page/browse")

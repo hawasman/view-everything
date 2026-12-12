@@ -344,3 +344,20 @@ fn hovering_a_tile_names_it_in_a_tooltip() {
     assert_eq!(rt.state.browse.treemap.hovered_tile(), Some(i));
     assert!(rt.presented("treemap/tip").is_some());
 }
+
+#[test]
+fn a_click_on_the_treemap_focuses_it_so_delete_reaches_the_browse_body() {
+    let mut rt = runtime();
+    let laid = rt.state.browse.treemap.laid.clone().expect("tiles");
+    let ([x, y, _, _], _) = rt.presented("treemap/surface").expect("the surface");
+    let r = laid.tiles.iter().find(|t| !t.subdivided && t.more.is_none()).expect("a leaf").rect;
+    let (px, py) = (x + (r.x0 + r.x1) / 2.0, y + (r.y0 + r.y1) / 2.0);
+    rt.pointer_move(px, py);
+    rt.frame(0.032);
+    rt.pointer_down(px, py);
+    rt.pointer_up(px, py);
+    rt.frame(0.048);
+    // Delete goes to the focused Treemap, then up to the body, which holds Browse's Delete (#163).
+    let focused = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+    assert_eq!(focused.as_deref(), Some("treemap/surface"));
+}
