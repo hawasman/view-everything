@@ -29,7 +29,7 @@ use ve_ui_model::hotkey::Keys;
 
 use super::Launcher;
 
-/// The id the desktop keeps the binding under, as ve-app's portal binding names it.
+/// The id the desktop keeps the binding under, as the window before 0.3 named it, so a binding made then still holds.
 const ID: &str = "launcher";
 
 /// What came of asking the desktop for the shortcut, as rc.1's Settings shows it.

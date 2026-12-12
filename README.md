@@ -50,12 +50,12 @@ It keeps one Index of every file on your Volumes, saved between runs, so searchi
 
 <table>
   <tr>
-    <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-dark.png"><img alt="Dashboard" src="docs/images/dashboard-light.png"></picture><br><sub>Dashboard</sub></td>
+    <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-dark.png"><img alt="The Overview" src="docs/images/dashboard-light.png"></picture><br><sub>Overview</sub></td>
     <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/cleaner-dark.png"><img alt="Cleaner with a Cleanup Plan" src="docs/images/cleaner-light.png"></picture><br><sub>Cleaner</sub></td>
   </tr>
   <tr>
-    <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/duplicates-dark.png"><img alt="Duplicates grouped by wasted space" src="docs/images/duplicates-light.png"></picture><br><sub>Duplicates</sub></td>
-    <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/tasks-dark.png"><img alt="The Tasks panel listing finished Tasks" src="docs/images/tasks-light.png"></picture><br><sub>Tasks</sub></td>
+    <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/duplicates-dark.png"><img alt="Duplicates: folders first, then files, by wasted space" src="docs/images/duplicates-light.png"></picture><br><sub>Duplicates</sub></td>
+    <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/tasks-dark.png"><img alt="Work: Tasks, Locations and Proposals" src="docs/images/tasks-light.png"></picture><br><sub>Work</sub></td>
   </tr>
 </table>
 
@@ -93,7 +93,7 @@ Download the latest build from the [Releases](https://github.com/hawasman/view-e
 
 ## Build from source
 
-Needs a stable Rust toolchain. On Linux, GPUI also needs these development packages (Debian/Ubuntu names):
+Needs a stable Rust toolchain. On Linux, Rune (the window's toolkit) also needs these development packages (Debian/Ubuntu names):
 
 ```sh
 sudo apt-get install pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
@@ -105,7 +105,7 @@ cargo build --release
 ./target/release/view-everything
 ```
 
-The workspace has `ve-core` (Index, Query, Filter), `ve-scan` (scanning Volumes and Remotes, watching mounts), `ve-engine` (the engine the app hosts: Index, Tasks, Locations, Live updates, Sync scheduling, Snapshots), `ve-ui-model` (what the window does that needs no UI toolkit: Overview answers, Settings, the Treemap layout, the updater), `ve-app` (the GPUI app), `ve-cli` (`ve`) and `ve-fanotify` (the Linux Live updates helper). Packaging scripts are in [packaging](packaging): the AppImage and `.dmg` builds, the WiX source for the MSI, and an AUR `PKGBUILD`.
+The workspace has `ve-core` (Index, Query, Filter), `ve-scan` (scanning Volumes and Remotes, watching mounts), `ve-engine` (the engine the app hosts: Index, Tasks, Locations, Live updates, Sync scheduling, Snapshots), `ve-ui-model` (what the window does that needs no UI toolkit: Overview answers, Settings, the Treemap layout, the updater), `ve-ui` (the window, on Rune), `ve-cli` (`ve`), `ve-fanotify` (the Linux Live updates helper) and `ve-nettrace` (the Linux Traffic helper). Packaging scripts are in [packaging](packaging): the AppImage and `.dmg` builds, the WiX source for the MSI, and an AUR `PKGBUILD`.
 
 To contribute, enable the pre-commit hook once per clone. It runs the same checks as CI (rustfmt, clippy with warnings denied, and the tests):
 
@@ -117,4 +117,4 @@ The terms used in the app and the code are defined in [CONTEXT.md](CONTEXT.md), 
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option. The bundled Instrument Sans and Instrument Serif fonts are under the SIL Open Font License (see `crates/ve-app/assets/fonts`).
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option. The Inter and IBM Plex Mono fonts the window draws with (built in by Rune) are under the SIL Open Font License (see [packaging/licenses](packaging/licenses)).

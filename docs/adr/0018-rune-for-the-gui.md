@@ -4,7 +4,7 @@ status: accepted
 
 # Rune for the GUI
 
-Supersedes ADR-0004. The GUI moves from GPUI with gpui-kit to [Rune](https://github.com/anomalyco/rune). The new window is built beside `ve-app` in `crates/ve-ui` (binary `view-everything-rune`) and replaces it at Cutover (#105). ve-core, ve-scan, ve-engine and ve-ui-model are unaffected.
+Supersedes ADR-0004. The GUI moves from GPUI with gpui-kit to [Rune](https://github.com/anomalyco/rune). The new window is built beside `ve-app` in `crates/ve-ui` (binary `view-everything-rune`) and replaces it at Cutover (#105). Cutover is done (0.3.0-rc.3): `crates/ve-ui` builds `view-everything`, and `ve-app` and the spikes are deleted. ve-core, ve-scan, ve-engine and ve-ui-model are unaffected.
 
 ## Why
 

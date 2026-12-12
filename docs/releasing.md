@@ -33,13 +33,16 @@ Commit the new `packaging/minisign.pub`. The release workflow fails when the sec
 The images in `docs/images/` come from a demo folder in the UI sandbox, so they show no real files. To redo them for a release:
 
 ```sh
-cargo build -p ve-app --release
+cargo build -p ve-ui -p ve-cli --release
 scripts/demo-tree.sh /tmp/demo
 printf 'theme = "light"\nupdate_checks = false\n' > /tmp/light.toml
 VE_SANDBOX_VOLUME=/tmp/demo VE_SANDBOX_USER=sam VE_SANDBOX_SETTINGS=/tmp/light.toml \
   scripts/ui-sandbox.sh start shots
-scripts/ui-sandbox.sh shot shots /tmp/shots/explorer-light.png
+scripts/ui-sandbox.sh shot shots /tmp/shots/overview.png              # the Overview opens first
+scripts/ui-sandbox.sh ui shots open browse && sleep 2                  # then browse, cleaner, duplicates, work
+scripts/ui-sandbox.sh shot shots /tmp/shots/browse.png
 scripts/ui-sandbox.sh stop shots
+magick /tmp/shots/browse.png -crop 1440x900+80+50 +repage docs/images/explorer-light.png
 ```
 
-Repeat with `theme = "dark"`. Crop each to the 1440×900 window, name it `<screen>-<light|dark>.png`, and run `oxipng -o 4 --strip safe` on it.
+Repeat with `theme = "dark"`. The window sits at 80,50 on the 1600x1000 sandbox desktop (`magick FILE -trim info:` confirms it). The files are `dashboard` (Overview), `explorer` (Browse), `cleaner`, `duplicates` and `tasks` (Work), each `-light` and `-dark`; run `oxipng -o 4 --strip safe` on them.

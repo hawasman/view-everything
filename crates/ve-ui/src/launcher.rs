@@ -1,6 +1,6 @@
 //! The Launcher (#102, from spike #85): a small borderless window over the Index and installed
-//! programs, keyboard only, as ve-app's. The global shortcut (Settings' `launcher_shortcut`), the
-//! tray menu or `view-everything-rune --launcher` (the engine socket's `launcher`) opens it from
+//! programs, keyboard only. The global shortcut (Settings' `launcher_shortcut`), the
+//! tray menu or `view-everything --launcher` (the engine socket's `launcher`) opens it from
 //! anywhere, with or without the main window, and closes it when it is open.
 //!
 //! Typing lists Entries and installed programs whose names match (`launch.match`, off the UI thread); each
@@ -507,7 +507,7 @@ fn row_view(s: &Launcher, ix: usize, r: &Row, p: &Palette) -> El {
     if ix == s.selected {
         line = line.fill(p.active);
     }
-    // Warning ink, as ve-app's Offline tag: the Entry cannot be opened until its Volume is back.
+    // Warning ink, as the Offline tag: the Entry cannot be opened until its Volume is back.
     if m.offline {
         line = line.child(
             row()
