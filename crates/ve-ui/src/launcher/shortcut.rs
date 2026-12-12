@@ -10,10 +10,12 @@
 //!   Requested" dialog, with a warning when the keys are taken, and OK stores them anyway; a
 //!   taken key then keeps working for its first owner (Alt+Space stays KRunner's), so the
 //!   portal's success says nothing. Later BindShortcuts calls for the same id show no dialog
-//!   and keep the stored keys, so a change opens System Settings → Shortcuts on View Everything
-//!   (ConfigureShortcuts) to set it there; the new keys then work at once, from any app. Which
-//!   app a key opens is read back from KDE's shortcut daemon (kglobalaccel), so Settings only
-//!   says the shortcut works once KDE gives it to us.
+//!   and keep the stored keys (so a shortcut captured in Settings never reached KDE: #160), so
+//!   a change is given to our binding in KDE's shortcut daemon (kglobalaccel,
+//!   `setForeignShortcutKeys`), as System Settings → Shortcuts would; the new keys then work at
+//!   once, from any app. Only if that fails does System Settings open on View Everything
+//!   (ConfigureShortcuts) to set it there. Which app a key opens is read back from the daemon,
+//!   so Settings only says the shortcut works once KDE gives it to us.
 //! - GNOME: not seen (no GNOME session to run in). The code treats it as KDE: a change opens
 //!   its shortcut settings where its portal offers ConfigureShortcuts (version 2). With no
 //!   daemon to read back, Settings says the shortcut was asked for, not that it works.
@@ -31,6 +33,8 @@ use super::Launcher;
 
 /// The id the desktop keeps the binding under, as the window before 0.3 named it, so a binding made then still holds.
 const ID: &str = "launcher";
+/// What the desktop calls the binding.
+const DESCRIPTION: &str = "Open the View Everything Launcher";
 
 /// What came of asking the desktop for the shortcut, as rc.1's Settings shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,7 +106,7 @@ pub fn bind(text: &str, launcher: AppHandle<Launcher>, changed: bool, report: im
         }
         let started = Instant::now();
         let result = loop {
-            match launcher.register_shortcut_named(shortcut.clone(), ID, "Open the View Everything Launcher", super::toggle_here) {
+            match launcher.register_shortcut_named(shortcut.clone(), ID, DESCRIPTION, super::toggle_here) {
                 // The Launcher's host starts with the event loop; wait for it.
                 Err(ShortcutError::NotRunning) if started.elapsed() < Duration::from_secs(5) => thread::sleep(Duration::from_millis(50)),
                 result => break result,
@@ -111,7 +115,6 @@ pub fn bind(text: &str, launcher: AppHandle<Launcher>, changed: bool, report: im
         let status = match result {
             Ok(id) => {
                 *bound = Some(id);
-                eprintln!("Launcher shortcut: {trigger} ({} ms)", started.elapsed().as_millis());
                 if portal() {
                     on_portal(&asked, changed)
                 } else {
@@ -139,11 +142,16 @@ pub fn bind(text: &str, launcher: AppHandle<Launcher>, changed: bool, report: im
     }
 }
 
-/// What a binding the portal accepted gives, as KDE's daemon tells it; `changed` opens the
-/// desktop's shortcut settings where the keys are not ours.
+/// What a binding the portal accepted gives, as KDE's daemon tells it. Where nobody holds the
+/// asked keys (KDE kept the binding's earlier keys), they are given to the binding directly;
+/// only when that fails does `changed` open the desktop's shortcut settings to set them there.
 fn on_portal(asked: &str, changed: bool) -> Status {
     let open = || changed && open_desktop_settings();
     match holder(asked) {
+        Some(Holder::Nobody) if assign(asked) && holder(asked) == Some(Holder::Us) => {
+            eprintln!("Launcher shortcut: {asked} given to the Launcher in KDE's shortcuts");
+            Status::Active(asked.to_owned())
+        }
         Some(Holder::Us) => Status::Active(asked.to_owned()),
         Some(Holder::Other(by)) => {
             eprintln!("Launcher shortcut: {asked} stays {by}'s");
@@ -306,8 +314,39 @@ fn portal() -> bool {
     }
 }
 
-/// Runs `future` on this thread: the one portal call [`open_desktop_settings`] makes needs no
-/// runtime of its own.
+/// Gives our portal binding `keys` (as Settings writes them) in KDE's shortcut daemon, as its
+/// System Settings page would: KDE's portal keeps the keys it stored for a binding it has seen
+/// and ignores the new preferred trigger (#160), so a changed shortcut reaches KDE only this way.
+/// The keys work at once, from any app. Whether the daemon took them; `false` without the
+/// daemon (not KDE).
+#[cfg(target_os = "linux")]
+fn assign(keys: &str) -> bool {
+    let Some(key) = qt_key(keys) else { return false };
+    let action = [ve_ui_model::APP_ID, ID, ve_ui_model::APP_NAME, DESCRIPTION];
+    // A QKeySequence on the bus: up to four key codes, the unused ones 0.
+    let sequences = vec![(vec![key, 0, 0, 0],)];
+    let done = block_on(async {
+        let connection = ashpd::zbus::Connection::session().await?;
+        connection
+            .call_method(
+                Some("org.kde.kglobalaccel"),
+                "/kglobalaccel",
+                Some("org.kde.KGlobalAccel"),
+                "setForeignShortcutKeys",
+                &(action.as_slice(), sequences),
+            )
+            .await
+    });
+    done.map_err(|e| eprintln!("KDE did not take {keys} for the Launcher: {e}")).is_ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn assign(_: &str) -> bool {
+    false
+}
+
+/// Runs `future` on this thread: the one portal or daemon call it makes needs no runtime of
+/// its own.
 #[cfg(target_os = "linux")]
 fn block_on<F: Future>(future: F) -> F::Output {
     use std::sync::Arc;
