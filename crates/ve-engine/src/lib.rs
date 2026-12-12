@@ -6,6 +6,7 @@ pub mod agents;
 pub mod apps;
 mod busy;
 pub mod cleaner;
+pub mod duplicates_grouped;
 pub mod format;
 pub mod launch;
 mod live;
@@ -235,6 +236,9 @@ pub struct Engine {
     pub net: net::Net,
     /// The Apps Module's installed programs (`apps.list`).
     pub apps: apps::Apps,
+    /// The Traffic helper while it runs (`set_net_helper`), and whether it ended on its own.
+    net_helper: Mutex<Option<net::helper::NetHelper>>,
+    net_helper_ended: Arc<AtomicBool>,
 }
 
 impl Engine {
@@ -324,10 +328,20 @@ impl Engine {
         let _ = commands.send(Command::SetLiveHelper(live_helper));
         let _ = queries.send(String::new());
         let perf = perf(shared.repaint.clone());
+        // The Timeline on disk sits beside the Index (ADR-0019); an hour of it takes a few
+        // hundred milliseconds to read, so it loads beside the launch.
+        if let Some(dir) = shared.timeline_dir() {
+            let store = perf.store();
+            store.attach_disk(dir, perf::CAP);
+            thread::Builder::new()
+                .name("ve-timeline".into())
+                .spawn(move || store.load_disk())
+                .expect("spawn timeline thread");
+        }
         // App-started Tasks pause while the samples say the machine is busy.
         busy::start(&perf.store(), shared.tasks.clone());
         Engine {
-            net: net::Net::new(&perf),
+            net: net::Net::with_owners(&perf, Some(program_owners(shared.clone()))),
             perf,
             shared,
             commands,
@@ -335,6 +349,8 @@ impl Engine {
             newest_query,
             indexer: Mutex::new(Some(indexer)),
             apps: apps::Apps::new(),
+            net_helper: Mutex::new(None),
+            net_helper_ended: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -426,6 +442,10 @@ impl Engine {
     /// Saves the Index and stops. If a sync is still running, the Index as filled so far is
     /// saved without waiting for it: the next launch's Catch-up completes it.
     pub fn shutdown(&self) {
+        // The Timeline's unwritten seconds, before a save that can take seconds.
+        self.perf.flush();
+        // The Traffic helper ends with the app.
+        self.net_helper.lock().take();
         if self.is_busy() {
             if let Some(path) = &self.shared.index_path {
                 let _saving = self.shared.saving.lock();
@@ -874,6 +894,16 @@ pub fn folder_of(index: &Index, entry: EntryId) -> EntryId {
     }
 }
 
+/// Finds a Program's Owner (CONTEXT.md) in the Index: the Owner of its executable's Entry.
+/// An executable not indexed (its Volume not indexed yet) has none.
+fn program_owners(shared: Arc<Shared>) -> net::Owners {
+    Box::new(move |exe| {
+        let index = shared.index.read();
+        let id = index.find_path(Path::new(exe))?;
+        Some(index.entry_owner(id)?.name.as_str().into())
+    })
+}
+
 /// Syncs the folder of `entry` (its parent, for a file) alone, as a cancellable Task.
 pub fn sync_folder(shared: &Arc<Shared>, entry: EntryId) {
     let folder = folder_of(&shared.index.read(), entry);
@@ -1199,6 +1229,11 @@ impl Shared {
     /// The folder of Snapshots, beside the Index.
     pub fn snapshots_dir(&self) -> Option<PathBuf> {
         Some(self.index_path.as_ref()?.with_file_name(SNAPSHOTS))
+    }
+
+    /// The Timeline's folder (ADR-0019), beside the Index.
+    pub fn timeline_dir(&self) -> Option<PathBuf> {
+        Some(self.index_path.as_ref()?.with_file_name("timeline"))
     }
 
     /// The cache of file hashes, beside the Index.

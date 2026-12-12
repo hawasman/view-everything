@@ -15,8 +15,8 @@
 #
 # Each sandbox has its own D-Bus session, KWin (--virtual), Xwayland display and XDG data
 # folders, so several can run at once and none shares the user's Index. A fresh data folder
-# means the app builds a new Index on start. VE_BIN overrides the binary
-# (default: target/release/view-everything, falling back to target/debug); VE_CLI overrides `ve`
+# means the app builds a new Index on start. VE_BIN overrides the binary (default: the Rune
+# window, target/release/view-everything, falling back to target/debug); VE_CLI overrides `ve`
 # for `ui` (default: target/release/ve, falling back to target/debug).
 #
 # Each sandbox runs in its own systemd scope (ve-ui-sandbox-NAME.scope) with a memory cap, so a
@@ -26,12 +26,22 @@
 # then show no real files; the app also sees DIR as the home folder /home/$VE_SANDBOX_USER
 # (default demo). VE_SANDBOX_USER=NAME sets that user name (greeting, home path). VE_SANDBOX_SETTINGS=FILE seeds the sandbox's settings.toml (e.g. theme).
 # VE_SANDBOX_MEMORY_HIGH (default 1536M), VE_SANDBOX_MEMORY_MAX (2G) and
-# VE_SANDBOX_SWAP_MAX (1G) override the caps.
+# VE_SANDBOX_SWAP_MAX (1G) override the caps. Raise them (e.g. VE_SANDBOX_MEMORY_HIGH=4G) to
+# time frames on a large Index: past the high cap every allocation stalls in reclaim (#146).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 BASE=${XDG_RUNTIME_DIR:-/tmp}/ve-ui-sandbox
 
+# VE_BIN is a path (a wrapper script works too); unset, the window built from crates/ve-ui.
+resolve_bin() {
+    local bin=${VE_BIN:-}
+    if [[ -z $bin ]]; then
+        bin=$ROOT/target/release/view-everything
+        [[ -x $bin ]] || bin=$ROOT/target/debug/view-everything
+    fi
+    echo "$bin"
+}
 die() { echo "ui-sandbox: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "missing $1"; }
 valid_name() { [[ ${1:-} =~ ^[A-Za-z0-9_-]+$ ]] || die "NAME may hold only letters, digits, - and _"; }
@@ -44,12 +54,8 @@ start() {
     [[ $geom =~ ^([0-9]+)x([0-9]+)$ ]] || die "size must look like 1600x1000"
     local w=${BASH_REMATCH[1]} h=${BASH_REMATCH[2]}
     for t in kwin_wayland dbus-run-session xdotool spectacle setsid systemd-run systemctl choom; do need "$t"; done
-    local bin=${VE_BIN:-}
-    if [[ -z $bin ]]; then
-        bin=$ROOT/target/release/view-everything
-        [[ -x $bin ]] || bin=$ROOT/target/debug/view-everything
-    fi
-    [[ -x $bin ]] || die "no binary at $bin; run cargo build -p ve-app or set VE_BIN"
+    local bin; bin=$(resolve_bin)
+    [[ -x $bin ]] || die "no binary at $bin; run cargo build -p ve-ui -p ve-cli --release or set VE_BIN"
 
     local d=$BASE/$name
     if [[ -f $d/pid ]] && kill -0 "$(<"$d/pid")" 2>/dev/null; then die "sandbox '$name' is already running"; fi
@@ -80,7 +86,10 @@ start() {
         printf '1 1 8:99 / /home/%s rw - ext4 /dev/ve-demo rw\n' "$user" >"$d/mountinfo"
         # /home is replaced inside the namespace, so run a copy of the binary kept outside it.
         cp "$bin" "$d/view-everything" && bin=$d/view-everything
-        wrap="unshare -Urm sh -c 'mount -t tmpfs tmpfs /home && mkdir /home/$user && mount --bind $(printf %q "$vol") /home/$user && exec \"\$0\"'"
+        # The mounts need root in the namespace; the app then runs as the real user id again in
+        # a nested one, since D-Bus's EXTERNAL auth refuses a client that claims uid 0 (#164):
+        # without it the app had no session bus (no tray, no portal, no Launcher shortcut).
+        wrap="unshare -Urm sh -c 'mount -t tmpfs tmpfs /home && mkdir /home/$user && mount --bind $(printf %q "$vol") /home/$user && exec unshare -U --map-user=$(id -u) --map-group=$(id -g) \"\$0\"'"
         preload="export HOME=/home/$user"
         cat >"$d/mountinfo-shim.c" <<'CEOF'
 #define _GNU_SOURCE
@@ -139,7 +148,7 @@ EOF
     # to wayland-0 in the shared XDG_RUNTIME_DIR, the user's real desktop.
     WAYLAND_DISPLAY=wayland-ve-$name \
     XDG_CONFIG_HOME=$d/xdg/config XDG_DATA_HOME=$d/xdg/data XDG_CACHE_HOME=$d/xdg/cache XDG_STATE_HOME=$d/xdg/state \
-    VE_SOCKET=$d/run/engine.sock \
+    VE_SOCKET=$d/run/engine.sock VE_FIXTURES=1 \
     KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 \
         systemd-run --user --scope --quiet --collect --unit="ve-ui-sandbox-$name" \
             -p MemoryHigh="${VE_SANDBOX_MEMORY_HIGH:-1536M}" -p MemoryMax="${VE_SANDBOX_MEMORY_MAX:-2G}" \
@@ -169,11 +178,7 @@ EOF
 perf() {
     local name=${1:-default}; valid_name "$name"
     need mangohud
-    local d=$BASE/$name bin=${VE_BIN:-}
-    if [[ -z $bin ]]; then
-        bin=$ROOT/target/release/view-everything
-        [[ -x $bin ]] || bin=$ROOT/target/debug/view-everything
-    fi
+    local d=$BASE/$name bin; bin=$(resolve_bin)
     mkdir -p "$d.perf"
     cat >"$d.perf/wrap.sh" <<EOF
 #!/bin/sh

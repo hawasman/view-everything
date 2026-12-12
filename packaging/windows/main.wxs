@@ -25,10 +25,14 @@
               Source="target\release\view-everything.exe" KeyPath="yes" />
         <File Id="VeExe" Name="ve.exe" Source="target\release\ve.exe" />
       </Component>
-      <!-- Instrument Sans is compiled into the executable; its OFL travels with it. -->
-      <Component Id="FontLicense" Guid="42329E3C-CAB4-4D55-A1D2-23A0A8027E08" Win64="yes">
-        <File Id="InstrumentSansOfl" Name="OFL-InstrumentSans.txt"
-              Source="crates\ve-app\assets\fonts\OFL-InstrumentSans.txt" KeyPath="yes" />
+      <!-- Inter and IBM Plex Mono are compiled into the executable (by Rune); their OFLs travel with it. -->
+      <Component Id="InterLicense" Guid="72F17471-5DB4-4EFC-A08C-FD0F044E7478" Win64="yes">
+        <File Id="InterOfl" Name="Inter-LICENSE.txt"
+              Source="packaging\licenses\Inter-LICENSE.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="PlexMonoLicense" Guid="1E145467-2EF5-4379-9DEF-F840B650CC27" Win64="yes">
+        <File Id="PlexMonoOfl" Name="IBMPlexMono-LICENSE.txt"
+              Source="packaging\licenses\IBMPlexMono-LICENSE.txt" KeyPath="yes" />
       </Component>
     </DirectoryRef>
 
@@ -45,7 +49,8 @@
 
     <Feature Id="Complete" Title="View Everything" Level="1">
       <ComponentRef Id="MainExecutable" />
-      <ComponentRef Id="FontLicense" />
+      <ComponentRef Id="InterLicense" />
+      <ComponentRef Id="PlexMonoLicense" />
       <ComponentRef Id="StartMenuShortcut" />
     </Feature>
 

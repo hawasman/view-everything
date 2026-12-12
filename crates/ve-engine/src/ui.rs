@@ -82,6 +82,26 @@ pub enum Target {
     Task(u64),
     /// A running process by its PID, shown on Performance.
     Process(u32),
+    /// A Program by its executable's path (or the Process's name), shown on Network.
+    Program(String),
+}
+
+/// A Span (CONTEXT.md): a stretch of time, `from` to `to` inclusive, in Unix seconds. Network
+/// totals Traffic over it; other Modules ignore it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub from: i64,
+    pub to: i64,
+}
+
+impl Span {
+    /// The Span between two times, in either order.
+    pub fn between(a: i64, b: i64) -> Span {
+        Span {
+            from: a.min(b),
+            to: a.max(b),
+        }
+    }
 }
 
 /// A window command.
@@ -92,6 +112,8 @@ pub enum Command {
     Query(String),
     Select(Target),
     Moment(Moment),
+    /// Sets the Span Network totals Traffic over; `None` clears it.
+    Span(Option<Span>),
     /// Changes nothing; the answer is the status.
     Status,
 }
@@ -118,13 +140,18 @@ pub const COMMANDS: &[Spec] = &[
     },
     Spec {
         name: "select",
-        args: "entry <PATH> | location <NAME> | task <ID> | process <PID>",
-        about: "Shows an Entry (in Browse), a Location or Task (on Work) or a process (on Performance) in the Inspector",
+        args: "entry <PATH> | location <NAME> | task <ID> | process <PID> | program <PATH>",
+        about: "Shows an Entry (in Browse), a Location or Task (on Work), a process (on Performance) or a Program (on Network) in the Inspector",
     },
     Spec {
         name: "moment",
         args: "live | <UNIX SECONDS> | <RFC 3339 TIME>",
         about: "Moves the Moment the window shows",
+    },
+    Spec {
+        name: "span",
+        args: "<FROM> <TO> | clear",
+        about: "Sets the Span Network totals Traffic over (Unix seconds or RFC 3339 times), or clears it",
     },
     Spec {
         name: "status",
@@ -146,6 +173,11 @@ impl Command {
             "query" => Ok(Command::Query(args.join(" "))),
             "select" => Target::parse(args).map(Command::Select),
             "moment" => parse_moment(one(name, args, "`live` or a time")?).map(Command::Moment),
+            "span" => match args {
+                [clear] if clear.eq_ignore_ascii_case("clear") => Ok(Command::Span(None)),
+                [from, to] => Ok(Command::Span(Some(Span::between(parse_time(from)?, parse_time(to)?)))),
+                _ => Err("`span` takes two times (Unix seconds or RFC 3339), or `clear`".into()),
+            },
             "status" if args.is_empty() => Ok(Command::Status),
             "status" => Err("`status` takes no arguments".into()),
             other => Err(format!("unknown ui command `{other}` (`ve ui commands` lists them)")),
@@ -157,14 +189,19 @@ impl Target {
     fn parse(args: &[String]) -> Result<Target, String> {
         let (kind, which) = match args {
             [kind, rest @ ..] if !rest.is_empty() => (kind.as_str(), rest.join(" ")),
-            _ => return Err("`select` takes what and which: entry <PATH>, location <NAME>, task <ID> or process <PID>".into()),
+            _ => {
+                return Err(
+                    "`select` takes what and which: entry <PATH>, location <NAME>, task <ID>, process <PID> or program <PATH>".into(),
+                );
+            }
         };
         match kind {
             "entry" => Ok(Target::Entry(PathBuf::from(which))),
             "location" => Ok(Target::Location(which)),
             "task" => which.parse().map(Target::Task).map_err(|_| format!("`{which}` is not a Task id")),
             "process" => which.parse().map(Target::Process).map_err(|_| format!("`{which}` is not a PID")),
-            other => Err(format!("cannot select a `{other}`: entry, location, task or process")),
+            "program" => Ok(Target::Program(which)),
+            other => Err(format!("cannot select a `{other}`: entry, location, task, process or program")),
         }
     }
 }
@@ -182,12 +219,19 @@ fn parse_moment(text: &str) -> Result<Moment, String> {
     if text.eq_ignore_ascii_case("live") {
         return Ok(Moment::Live);
     }
+    parse_time(text)
+        .map(Moment::At)
+        .map_err(|_| format!("`{text}` is not `live`, Unix seconds or an RFC 3339 time"))
+}
+
+/// Unix seconds, or an RFC 3339 time.
+fn parse_time(text: &str) -> Result<i64, String> {
     if let Ok(seconds) = text.parse::<i64>() {
-        return Ok(Moment::At(seconds));
+        return Ok(seconds);
     }
     chrono::DateTime::parse_from_rfc3339(text)
-        .map(|time| Moment::At(time.timestamp()))
-        .map_err(|_| format!("`{text}` is not `live`, Unix seconds or an RFC 3339 time"))
+        .map(|time| time.timestamp())
+        .map_err(|_| format!("`{text}` is not Unix seconds or an RFC 3339 time"))
 }
 
 fn page_names() -> String {
@@ -236,6 +280,8 @@ pub struct Status {
     /// How many Entries the Browse list selects.
     pub selected_entries: usize,
     pub moment: Moment,
+    /// The Span Network totals Traffic over, if one is set.
+    pub span: Option<Span>,
     /// The titles of the open dialogs.
     pub dialogs: Vec<String>,
     /// The problems the status strip shows, the Query's error among them.
@@ -254,6 +300,7 @@ impl Status {
             "selection": self.selection.as_ref().map(|s| json!({ "kind": s.kind, "id": s.id, "name": s.name })),
             "selected_entries": self.selected_entries,
             "moment": moment,
+            "span": self.span.map(|s| json!({ "from": s.from, "to": s.to })),
             "dialogs": self.dialogs,
             "errors": self.errors,
         })
@@ -303,6 +350,20 @@ mod tests {
             Ok(Command::Moment(Moment::At(1_700_000_000)))
         );
         assert_eq!(parse(&["status"]), Ok(Command::Status));
+        assert_eq!(
+            parse(&["select", "program", "/usr/bin/steam"]),
+            Ok(Command::Select(Target::Program("/usr/bin/steam".into())))
+        );
+        assert_eq!(
+            parse(&["span", "200", "100"]),
+            Ok(Command::Span(Some(Span { from: 100, to: 200 }))),
+            "either order"
+        );
+        assert_eq!(
+            parse(&["span", "2023-11-14T22:13:20Z", "1700000060"]),
+            Ok(Command::Span(Some(Span::between(1_700_000_000, 1_700_000_060))))
+        );
+        assert_eq!(parse(&["span", "clear"]), Ok(Command::Span(None)));
     }
 
     #[test]
@@ -313,6 +374,8 @@ mod tests {
         assert!(parse(&["select", "entry"]).is_err());
         assert!(parse(&["moment", "yesterday"]).is_err());
         assert!(parse(&["status", "now"]).is_err());
+        assert!(parse(&["span", "100"]).is_err());
+        assert!(parse(&["span", "live", "100"]).is_err());
     }
 
     #[test]
@@ -324,11 +387,12 @@ mod tests {
 
     #[test]
     fn the_list_names_every_command_and_page() {
-        let samples: [&[&str]; 5] = [
+        let samples: [&[&str]; 6] = [
             &["open", "work"],
             &["query"],
             &["select", "task", "1"],
             &["moment", "live"],
+            &["span", "clear"],
             &["status"],
         ];
         assert_eq!(COMMANDS.len(), samples.len());
@@ -357,6 +421,7 @@ mod tests {
             }),
             selected_entries: 1,
             moment: Moment::At(5),
+            span: Some(Span { from: 1, to: 4 }),
             dialogs: vec!["Saved Queries".into()],
             errors: Vec::new(),
         };
@@ -368,6 +433,7 @@ mod tests {
                 "selection": { "kind": "Entry", "id": "/a/b.pdf", "name": "b.pdf" },
                 "selected_entries": 1,
                 "moment": 5,
+                "span": { "from": 1, "to": 4 },
                 "dialogs": ["Saved Queries"],
                 "errors": [],
             })

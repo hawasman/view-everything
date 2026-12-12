@@ -19,7 +19,9 @@
 //! runs; end: `{}`), the agent methods `agents.pending`, `agents.approve`, `propose` and one per
 //! Module agents read (`files`, `performance`, `network`, `apps`; see [`agents`]), and the user's
 //! Proposal methods `proposals.list`, `proposals.check`, `proposals.apply` and
-//! `proposals.dismiss` (see [`proposals`]).
+//! `proposals.dismiss` (see [`proposals`]), and `fixture-traffic` (writes a day of fixture
+//! Traffic, [`crate::net::fixture`], into the app's own Timeline and folds Network's marks again;
+//! result: the logs written), only in an app started with `VE_FIXTURES` set (the UI sandbox).
 
 mod agents;
 mod proposals;
@@ -481,12 +483,35 @@ fn serve_lines(
             "launch.match" => answer_launch_match(out, &id, &params, engine)?,
             "search" => answer_search(out, &id, params, engine)?,
             "tasks" => answer_tasks(out, &id, &params, engine)?,
+            "fixture-traffic" => answer_fixture_traffic(out, &id, engine)?,
             method if agents::answers(method) => agents::answer(out, &id, method, params, engine)?,
             method if proposals::answers(method) => proposals::answer(out, &id, method, params, engine)?,
             other => send(out, &json!({ "id": id, "error": format!("unknown method `{other}`") }))?,
         }
         out.flush()?;
     }
+}
+
+/// Writes a day of fixture Traffic ending now into the app's own Timeline and folds Network's
+/// marks again, as its minutes are older than those the app already folded.
+fn answer_fixture_traffic(out: &mut impl Write, id: &Value, engine: &Engine) -> io::Result<()> {
+    // Fake Traffic stays on disk: only an app the UI sandbox started (which sets VE_FIXTURES)
+    // writes it, never the user's own app asked by a bare `ve ui`.
+    if std::env::var_os("VE_FIXTURES").is_none() {
+        return send(
+            out,
+            &json!({ "id": id, "error": "fixture Traffic is only written by an app the UI sandbox started" }),
+        );
+    }
+    let now = chrono::Utc::now().timestamp();
+    let reply = match engine.perf.import_minutes(&crate::net::fixture::minutes(now)) {
+        Ok(logs) => {
+            engine.net.refold_marks();
+            json!({ "id": id, "result": logs })
+        }
+        Err(e) => json!({ "id": id, "error": format!("cannot write fixture Traffic: {e}") }),
+    };
+    send(out, &reply)
 }
 
 /// Runs a window command in the open window: the parsed command, or why it could not.

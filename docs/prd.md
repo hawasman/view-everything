@@ -136,5 +136,4 @@ No adoption targets.
 
 - When the core moves into its own (privileged) process, and how clients talk to it.
 - Plugin ABI, sandbox and permission model.
-- Timeline storage format and retention.
 - MCP protocol surface and the agent approval mechanism.

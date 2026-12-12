@@ -61,13 +61,13 @@ What the [Performance](performance.md) recorder kept of the last hour. Times are
 
 ### Network
 
-What the same recorder kept of the [Network](network.md): times, `at` and `null` work as for Performance. [Traffic per process](network.md#traffic-per-process) is TCP only, and only your own processes: UDP and other users' need administrator rights.
+What the same recorder kept of the [Network](network.md): times, `at` and `null` work as for Performance. [Traffic](network.md#traffic-per-program) is TCP only, and only your own processes, unless the Traffic helper runs: UDP and other users' need administrator rights.
 
 | Tool | Arguments | Answers |
 | --- | --- | --- |
 | `network.interfaces` | `from`, `to` (default: the last hour), `limit`, `cursor` | `seconds` with a network reading, `connections` (distinct connections those seconds kept, each the top 200), and `rows` by interface, busiest first: `name`, `received` and `sent` (bytes over the stretch), `last_seen`. An interface that went away keeps its row |
 | `network.connections` | `at`, `limit`, `cursor` | the connections read at that second (`time`), open conversations first: `protocol`, `local`, `remote` (`null` while it has none), `state`, `holder` (`process`, `nobody` for one the kernel is closing, `unknown` for another user's process) with its `pid` and `process` name. Live lists every one; a past second keeps the top 200 |
-| `network.traffic` | `at`, or `from` and `to`; `limit`, `cursor` | TCP traffic per process, the most first. At a second (`at`, or Live when no argument names a time): `time` and `rows` of `pid`, `process`, `received_per_second`, `sent_per_second`; Live lists every process holding a counted connection, a past second keeps the top 200. Over a stretch (`from` and/or `to`): `rows` of `pid`, `process`, `received` and `sent` (bytes over the stretch, each second's top 200); a PID the system reused within the stretch is a row of its own. `no_sample` when no traffic was read then: the recorder did not run, it was its first reading, or this system cannot read it |
+| `network.traffic` | `at`, or `from` and `to`; `limit`, `cursor` | Traffic per Program, the most first. Each row: `program` (the executable's path), `owner` (or `null`) and `destinations`, each with `address` and `name` (its reverse-DNS name once looked up, else `null`). At a second (`at`, or Live when no argument names a time): `time`, and `received_per_second` and `sent_per_second` per row and Destination; Live lists every Program holding a counted connection, a past second keeps the top 200 Program and Destination pairs. Over a stretch (`from` and/or `to`): `received` and `sent` (bytes over the stretch); minutes older than the last hour come from the per-minute record of 30 days, which keeps 20 pairs a minute and sums the rest in `other`. `no_sample` when no Traffic was read then: the recorder did not run, it was its first reading, or this system cannot read it |
 
 ### Apps
 
@@ -88,7 +88,7 @@ An agent approved to propose in Files (its own Permission, see [Approving it](#a
 | `files.propose_cleanup` | `cleanables` (1 to 200, each `rule` and `path` as `files.cleanables` answers them), `reason` | the Proposal, `change` `clean`, as above. Each must be one of your own Cleanables the Cleaner holds now: an Admin only one is refused with `admin_only` (only you remove those, with the Cleaner's admin step), a Remote's Entry with `remote`, anything else with `not_cleanable`, each with the `paths` it is about, and nothing is submitted; `loading` while the Cleaner has no answer yet |
 | `files.proposal` | `id` | where one of this agent's Proposals stands: `change`, `status` (`pending`, `applied`, `dismissed` or `lapsed`), `reason`, `submitted_at`, `lapses_at`, `answered_at`, and once applied `outcome`: `trashed` (the paths moved), `cleaned` (the Cleanables cleaned), `dropped` (`path` and `why`: `changed`, `vanished`, `offline`, `not_cleanable` or `admin_only`), `failed` (`path` and `error`) and `left_out` (rows you did not confirm) |
 
-A Proposal arrives with a desktop notification naming the agent, what it proposes and its reason (Linux and macOS). Answer it from a shell:
+A Proposal arrives with a desktop notification naming the agent, what it proposes and its reason (Linux and macOS), and waits on the **Work** page (the rail's Work block counts the Proposals waiting; the tray menu's **Proposals** opens it there). **Review** shows the agent, its reason and every path with its size; untick the rows you want left out (double-click or Enter on a row, or select rows and press **Untick**), then **Apply** checks every row against the Index again, as `--apply` below does, and asks in a dialog what will move and what it leaves out, or **Dismiss** answers it dismissed: nothing moves, and the agent reads `dismissed`. Or answer it from a shell:
 
 ```sh
 ve proposals                # ID  STATUS  AGENT  ITEMS  SIZE  SUBMITTED  CHANGE  REASON

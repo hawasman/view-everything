@@ -5,25 +5,41 @@
 //! with the process table every two seconds, each with the process holding it where that can
 //! be read; a sample keeps the top [`RETAINED`], the live view lists them all.
 //!
-//! Traffic per Process (#71, #72) comes from the same reading, without privileges: on Linux
-//! the kernel counts each TCP socket's bytes and tells any user (`sock_diag`, what `ss -ti`
+//! Traffic (#71, #72, #128) comes from the same reading, without privileges: on Linux the
+//! kernel counts each TCP socket's bytes and tells any user (`sock_diag`, what `ss -ti`
 //! shows), and the user's own Processes are found holding them. So it is TCP only, and only
 //! the user's own Processes: UDP and other users' Processes need administrator rights and are
-//! not read. A sample keeps the Processes that moved bytes, the top [`RETAINED`]; the live
-//! view lists every one. [`Net::traffic`] sums a stretch and [`NetSample::traffic`] holds one
-//! Moment; agents do not read it yet.
+//! not read. It is kept per Program (the executable a Process runs) and Destination (the
+//! remote address); see [`traffic`]. A sample keeps the Flows that moved bytes, the top
+//! [`RETAINED`]; the live view lists every one. [`Net::traffic`] sums a Span and
+//! [`NetSample::traffic`] holds one Moment. A Destination is named by the name a Program asked
+//! DNS for where the requested-names monitor runs ([`requested`], a Permission), else by its
+//! reverse-DNS name looked up off the caller's thread ([`Net::destination_name`]).
 
 #[cfg(target_os = "linux")]
 mod diag;
+pub mod fixture;
+mod graph;
+pub mod helper;
 mod linux;
+pub mod marks;
+pub mod names;
+pub mod requested;
+pub mod traffic;
 
 pub(crate) use linux::{interface_counters, sockets};
+pub use marks::New;
+pub use traffic::{Bytes, DestinationTraffic, Flow, Owners, ProgramTraffic, SpanTraffic, TcpBytes, Traffic};
+pub(crate) use traffic::{TcpCounters, keep_traffic, roll_up};
 
 use crate::perf::{self, Perf, ProcessCountersTable, ProcessId, Reading, Sample, delta};
-use crate::timeline::{Moment, Timeline};
+use crate::timeline::Moment;
+use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+use traffic::tables_read;
 
 /// One interface's cumulative byte counts as a backend reads them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,7 +51,7 @@ pub struct InterfaceCounters {
 }
 
 /// One interface in a sample: the bytes it moved since the previous reading, `seconds` before.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Interface {
     pub name: Arc<str>,
     /// Unknown for an interface that just appeared, or whose counter was reset.
@@ -85,10 +101,10 @@ pub struct NetSample {
     /// The open connections as of this second (read every two seconds): every one for Live,
     /// the kept top [`RETAINED`] for a past second.
     pub connections: Reading<Arc<Connections>>,
-    /// TCP traffic per Process as of this second (read every two seconds): every Process
-    /// holding a counted socket for Live, the kept top [`RETAINED`] that moved bytes for a
-    /// past second. Unsupported where per-socket counts cannot be read, and for a run's first
-    /// reading, which has nothing to count from.
+    /// Traffic per Program and Destination as of this second (read every two seconds): every
+    /// Flow for Live, the kept top [`RETAINED`] that moved bytes for a past second.
+    /// Unsupported where per-socket counts cannot be read, and for a run's first reading,
+    /// which has nothing to count from.
     pub traffic: Reading<Arc<Traffic>>,
 }
 
@@ -114,9 +130,9 @@ pub struct Summary {
     /// How many distinct connections (protocol, local and remote address) the kept samples of
     /// the stretch hold; `None` when none of its seconds has a connection reading.
     pub connections: Option<u32>,
-    /// What each Process moved over TCP in the stretch, the most first; `None` when none of
-    /// its seconds has a traffic reading.
-    pub processes: Option<Vec<ProcessTraffic>>,
+    /// What each Program moved in the stretch (see [`Net::traffic`]); `None` when none of its
+    /// seconds has a traffic reading.
+    pub traffic: Option<SpanTraffic>,
 }
 
 impl Summary {
@@ -125,9 +141,9 @@ impl Summary {
         self.interfaces.iter().filter(|i| i.moved() > 0).max_by_key(|i| i.moved())
     }
 
-    /// The Process that moved the most bytes over TCP, either way.
-    pub fn top_process(&self) -> Option<&ProcessTraffic> {
-        self.processes.as_deref()?.first().filter(|p| p.moved() > 0)
+    /// The Program that moved the most bytes, either way.
+    pub fn top_program(&self) -> Option<&ProgramTraffic> {
+        self.traffic.as_ref()?.top()
     }
 }
 
@@ -138,16 +154,85 @@ impl InterfaceSummary {
     }
 }
 
+/// How long an executable's Owner is taken as found: a Sync can find Owners after it.
+const OWNER_FRESH: Duration = Duration::from_secs(60);
+
+/// Executables whose Owners are kept at most.
+const OWNERS_SEEN: usize = 1024;
+
+/// The Owner found for an executable, if any, and when.
+type OwnerSeen = (Option<Arc<str>>, Instant);
+
 /// The engine's handle on Network samples (`net.live`, `net.at`, `net.summary`): a view of the
 /// Performance recorder's Timeline, which records them.
 pub struct Net {
     store: Arc<perf::Store>,
+    owners: Option<Owners>,
+    /// The Owners `owners` found, and when, by executable.
+    owners_seen: Mutex<HashMap<Arc<str>, OwnerSeen>>,
+    names: names::Names,
+    /// The names Programs asked DNS for, while the requested-names monitor runs.
+    pub(crate) requested: Arc<requested::Requested>,
+    pub(crate) monitor: Mutex<Option<requested::Monitor>>,
+    /// The rollups last read for [`Net::traffic`].
+    minutes: Mutex<Option<MinuteCache>>,
+    /// The rollups folded for the marks ([`Net::spikes`], [`Net::new_marks`]).
+    marks: Mutex<marks::Marks>,
+    /// The rollups last read for [`Net::graph`].
+    graph: graph::GraphCache,
+}
+
+/// A spike (see [`marks`]): a run of minutes that moved more than the week's 99th percentile
+/// and at least 10 MB, with the Program that moved the most in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spike {
+    /// The first minute's start (Unix seconds).
+    pub from: i64,
+    /// The last minute's last second.
+    pub to: i64,
+    /// What every Program moved in it.
+    pub moved: Bytes,
+    /// The Program that moved the most in it, with its Destinations, the most first.
+    pub top: Option<ProgramTraffic>,
+    /// The name of the top Program's top Destination, where it has one.
+    pub destination_name: Option<Arc<str>>,
+}
+
+impl Spike {
+    /// The Destination the top Program moved the most with.
+    pub fn destination(&self) -> Option<&DestinationTraffic> {
+        self.top.as_ref()?.destinations.first()
+    }
+}
+
+/// The rollups read for one Span's whole minutes, and how many had been written then.
+struct MinuteCache {
+    first: i64,
+    last: i64,
+    written: u64,
+    minutes: Arc<Vec<perf::Minute>>,
 }
 
 impl Net {
-    /// The Network view of `perf`'s samples.
+    /// The Network view of `perf`'s samples, its Programs under no Owner.
     pub fn new(perf: &Perf) -> Net {
-        Net { store: perf.store() }
+        Net::with_owners(perf, None)
+    }
+
+    /// The Network view of `perf`'s samples, each Program shown under the Owner `owners` finds
+    /// for its executable.
+    pub fn with_owners(perf: &Perf, owners: Option<Owners>) -> Net {
+        Net {
+            store: perf.store(),
+            owners,
+            marks: Mutex::default(),
+            owners_seen: Mutex::new(HashMap::new()),
+            names: names::Names::reverse_dns(),
+            requested: Arc::default(),
+            monitor: Mutex::new(None),
+            minutes: Mutex::new(None),
+            graph: graph::GraphCache::default(),
+        }
     }
 
     /// The newest second's network, if any second of the last hour was recorded.
@@ -179,16 +264,16 @@ impl Net {
     }
 
     /// Every interface seen from `from` to `to` (inclusive), with what it moved then, how
-    /// many connections were kept then and what each Process moved over TCP.
+    /// many connections were kept then and what each Program moved (see [`Net::traffic`]).
     pub fn summary(&self, from: i64, to: i64) -> Summary {
         // The connection tables are taken from under the lock, so counting them never holds up
         // the recorder.
-        let (mut summary, tables, traffic) = self.store.timeline(|timeline| {
+        let (mut summary, tables) = self.store.timeline(|timeline| {
             let mut summary = Summary {
                 seconds: 0,
                 interfaces: Vec::new(),
                 connections: None,
-                processes: None,
+                traffic: None,
             };
             let mut tables: Vec<Arc<Connections>> = Vec::new();
             for (time, sample) in timeline.range(from, to) {
@@ -222,22 +307,170 @@ impl Net {
                     s.last_seen = time;
                 }
             }
-            (summary, tables, traffic_tables(timeline, from, to))
+            (summary, tables)
         });
         if !tables.is_empty() {
             summary.connections = Some(u32::try_from(distinct(&tables)).unwrap_or(u32::MAX));
         }
-        summary.processes = totals(&traffic);
+        summary.traffic = self.traffic(from, to);
         summary
     }
 
-    /// What each of the user's own Processes moved over TCP from `from` to `to` (inclusive),
-    /// received and sent bytes, the most first; `None` when no second then has a traffic
-    /// reading (not recorded, or not readable on this platform). Each recorded second keeps
-    /// the top [`RETAINED`] Processes, so a Process that was never among them is missing.
-    /// For the rates at one Moment, read [`NetSample::traffic`] from [`Net::at`].
-    pub fn traffic(&self, from: i64, to: i64) -> Option<Vec<ProcessTraffic>> {
-        totals(&self.store.timeline(|timeline| traffic_tables(timeline, from, to)))
+    /// What each Program moved with each Destination from `from` to `to` (inclusive), the
+    /// most first; `None` when no second then has a traffic reading (not recorded, or not
+    /// readable on this platform). Whole minutes older than the last hour's seconds read the
+    /// per-minute rollups on disk (ADR-0019), so a Span reaches back 30 days; each keeps the
+    /// top Programs and Destinations, the rest summed in [`SpanTraffic::other`]. The other
+    /// seconds read the tables of the last hour, each keeping the top [`RETAINED`] Flows. For
+    /// the rates at one Moment, read [`NetSample::traffic`] from [`Net::at`] and group it with
+    /// [`Net::programs`].
+    pub fn traffic(&self, from: i64, to: i64) -> Option<SpanTraffic> {
+        // The whole minutes of the Span: their first and last starts. Those the Timeline still
+        // holds read its seconds, which keep more Flows than a rollup; the minute it holds only
+        // part of reads its rollup.
+        let oldest = self.store.timeline(|t| t.range(i64::MIN, i64::MAX).next().map(|(t, _)| t));
+        let first = (from + 59).div_euclid(60) * 60;
+        let mut last = (to + 1).div_euclid(60) * 60 - 60;
+        if let Some(oldest) = oldest {
+            last = last.min(oldest.div_euclid(60) * 60);
+        }
+        let minutes = self.minutes(first, last);
+        let rolled: HashSet<i64> = minutes.iter().map(|m| m.time).collect();
+        let tables: Vec<Arc<Traffic>> = self
+            .store
+            .timeline(|timeline| tables_read(timeline, from, to))
+            .into_iter()
+            .filter(|t| !rolled.contains(&(t.time.div_euclid(60) * 60)))
+            .collect();
+        let rollups: Vec<&Vec<Flow>> = minutes.iter().filter_map(|m| m.flows.as_ref()).collect();
+        if tables.is_empty() && rollups.is_empty() {
+            return None;
+        }
+        let flows = tables.iter().flat_map(|t| &t.flows).chain(rollups.into_iter().flatten());
+        let other = minutes.iter().fold(Bytes::default(), |o, m| Bytes {
+            received: o.received + m.other.received,
+            sent: o.sent + m.other.sent,
+        });
+        Some(SpanTraffic {
+            programs: traffic::programs(flows, |exe| self.owner(exe)),
+            other,
+        })
+    }
+
+    /// The spikes (see [`marks`]) whose minutes start from `from` to `to` (inclusive), oldest
+    /// first, each with the Program that moved the most in it and its top Destination's name.
+    /// Read from the per-minute rollups, so a minute counts once it is rolled up.
+    pub fn spikes(&self, from: i64, to: i64) -> Vec<Spike> {
+        let runs = self.folded_marks(to).spikes(from, to);
+        runs.into_iter()
+            .map(|run| {
+                let minutes = self.store.minutes(run.from, run.to);
+                let flows = minutes.iter().filter_map(|m| m.flows.as_ref()).flatten();
+                let top = traffic::programs(flows, |exe| self.owner(exe)).into_iter().next();
+                let mut spike = Spike {
+                    from: run.from,
+                    to: run.to,
+                    moved: run.moved,
+                    top,
+                    destination_name: None,
+                };
+                spike.destination_name = spike.destination().and_then(|d| self.destination_name_at(d.address, run.from));
+                spike
+            })
+            .collect()
+    }
+
+    /// The newest spike of the 24 hours up to `now`.
+    pub fn latest_spike(&self, now: i64) -> Option<Spike> {
+        self.spikes(now - 86_400 + 1, now).pop()
+    }
+
+    /// The new Programs and new Destinations (see [`marks`]) of the minutes starting from
+    /// `from` to `to` (inclusive), oldest first.
+    pub fn new_marks(&self, from: i64, to: i64) -> Vec<New> {
+        self.folded_marks(to).new_marks(from, to)
+    }
+
+    /// Forgets the folded marks, so the next read folds every rollup of the 30 days again:
+    /// for after rollups older than the newest folded were written ([`Perf::import_minutes`]),
+    /// which folding on from the newest would never see.
+    pub fn refold_marks(&self) {
+        *self.marks.lock() = marks::Marks::default();
+    }
+
+    /// The marks with every rollup of the 30 days up to `now` folded in: the first call reads
+    /// them all, later ones only those written since.
+    fn folded_marks(&self, now: i64) -> parking_lot::MutexGuard<'_, marks::Marks> {
+        let mut marks = self.marks.lock();
+        let first = marks.through().map_or(now - perf::MINUTES_SPAN, |t| t + 60);
+        let last = now.div_euclid(60) * 60;
+        if first <= last {
+            for minute in self.store.minutes(first, last) {
+                marks.fold(&minute);
+            }
+        }
+        marks
+    }
+
+    /// `traffic`'s Flows per Program, each with its Owner and Destinations, the most first.
+    pub fn programs(&self, traffic: &Traffic) -> Vec<ProgramTraffic> {
+        traffic::programs(&traffic.flows, |exe| self.owner(exe))
+    }
+
+    /// The Owner of executable `exe`, where it has one. Asked of the Index once per executable
+    /// a minute, so a page drawing its rows every frame does not take the Index's lock each
+    /// time.
+    fn owner(&self, exe: &str) -> Option<Arc<str>> {
+        let owners = self.owners.as_ref()?;
+        let now = Instant::now();
+        if let Some((owner, at)) = self.owners_seen.lock().get(exe)
+            && now.duration_since(*at) < OWNER_FRESH
+        {
+            return owner.clone();
+        }
+        let owner = owners(exe);
+        let mut seen = self.owners_seen.lock();
+        if seen.len() >= OWNERS_SEEN {
+            seen.clear();
+        }
+        seen.insert(exe.into(), (owner.clone(), now));
+        owner
+    }
+
+    /// The rollups on disk of the minutes starting `first` to `last`. A page asks for the same
+    /// Span every frame, so the logs are read again only once the Span moved or a minute was
+    /// rolled up since.
+    fn minutes(&self, first: i64, last: i64) -> Arc<Vec<perf::Minute>> {
+        if first > last {
+            return Arc::default();
+        }
+        let written = self.store.minutes_written();
+        let mut cache = self.minutes.lock();
+        if let Some(c) = cache.as_ref().filter(|c| (c.first, c.last, c.written) == (first, last, written)) {
+            return c.minutes.clone();
+        }
+        let minutes = Arc::new(self.store.minutes(first, last));
+        *cache = Some(MinuteCache {
+            first,
+            last,
+            written,
+            minutes: minutes.clone(),
+        });
+        minutes
+    }
+
+    /// The name of Destination `address`: the name a Program last asked DNS for that answered
+    /// with it (requested-names monitor), else its reverse-DNS name if it was looked up and
+    /// found. Never waits: the first reverse-DNS ask starts a lookup on a thread of its own and
+    /// answers `None` (show the address); a later ask answers what it found. Ask only for the
+    /// rows being shown.
+    pub fn destination_name(&self, address: IpAddr) -> Option<Arc<str>> {
+        self.requested.latest(address).or_else(|| self.names.name(address))
+    }
+
+    /// [`Net::destination_name`] at `time` (Unix seconds): the name last asked for up to then.
+    pub fn destination_name_at(&self, address: IpAddr, time: i64) -> Option<Arc<str>> {
+        self.requested.name_at(address, time).or_else(|| self.names.name(address))
     }
 
     /// Whether any recorded second has a network reading: the rail shows Network only then.
@@ -306,12 +539,12 @@ fn order(a: &Connection, b: &Connection) -> std::cmp::Ordering {
     a.state.rank().cmp(&b.state.rank()).then_with(|| a.key().cmp(&b.key()))
 }
 
-/// Connections a sample keeps: the most active by state (see [`State`]); and the Processes a
-/// sample's traffic keeps, the most bytes first. A UDP socket's bytes, and other users', are
+/// Connections a sample keeps: the most active by state (see [`State`]); and the Flows a
+/// sample's Traffic keeps, the most bytes first. A UDP socket's bytes, and other users', are
 /// not readable without administrator rights, so bytes cannot rank connections.
 pub const RETAINED: usize = 200;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Protocol {
     Tcp,
     Udp,
@@ -328,7 +561,7 @@ impl Protocol {
 
 /// A socket's state, as the kernel numbers it in `/proc/net/tcp`. UDP has no handshake: a
 /// UDP socket is [`State::Established`] once it has a remote end, [`State::Close`] otherwise.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum State {
     Established,
     SynSent,
@@ -419,199 +652,8 @@ pub struct Socket {
     pub inode: u64,
     /// A TCP socket's cumulative bytes, where the kernel's count can be read.
     pub bytes: Option<TcpBytes>,
-}
-
-/// One TCP socket's cumulative bytes as the kernel counts them since it opened: received, and
-/// sent that the other end acknowledged.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct TcpBytes {
-    pub received: u64,
-    pub sent: u64,
-}
-
-/// What one Process moved over its TCP sockets in a stretch: bytes received and sent.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProcessTraffic {
-    pub id: ProcessId,
-    /// Shared with the process table.
-    pub name: Arc<str>,
-    pub received: u64,
-    pub sent: u64,
-}
-
-impl ProcessTraffic {
-    /// Bytes received plus sent.
-    pub fn moved(&self) -> u64 {
-        self.received + self.sent
-    }
-}
-
-/// TCP traffic per Process between two readings `seconds` apart: what each of the user's own
-/// Processes holding a counted TCP socket moved in that time, the most first.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Traffic {
-    pub seconds: u32,
-    pub processes: Vec<ProcessTraffic>,
-}
-
-impl Traffic {
-    /// What `process` received, in bytes per second.
-    pub fn receive_rate(&self, process: &ProcessTraffic) -> u64 {
-        process.received / u64::from(self.seconds.max(1))
-    }
-
-    /// What `process` sent, in bytes per second.
-    pub fn send_rate(&self, process: &ProcessTraffic) -> u64 {
-        process.sent / u64::from(self.seconds.max(1))
-    }
-
-    /// The traffic of Process `id`, if it holds a counted socket.
-    pub fn get(&self, id: ProcessId) -> Option<&ProcessTraffic> {
-        self.processes.iter().find(|p| p.id == id)
-    }
-
-    /// Bytes it holds, for the memory budget; process names are shared, so not counted.
-    pub fn heap_size(&self) -> usize {
-        size_of::<Self>() + self.processes.capacity() * size_of::<ProcessTraffic>()
-    }
-}
-
-/// Each counted TCP socket's bytes at one reading, by inode: what the next reading counts from.
-pub(crate) struct TcpCounters {
-    /// The second it was read.
-    pub(crate) time: i64,
-    by_inode: HashMap<u64, TcpBytes>,
-    /// The TCP sockets open then without a count (their family's dump failed): the next
-    /// reading cannot tell what they moved since, so it counts nothing for them.
-    uncounted: HashSet<u64>,
-}
-
-/// The TCP traffic per Process of `sockets`, read at second `now` with the process table
-/// `table`, against `prev` (the previous reading's counters, `None` at a run's first): each
-/// socket's bytes since `prev`, summed per Process holding it now. A socket that opened since
-/// counts all its bytes; one that closed counts none, so no rate ever goes back. One that was
-/// open but uncounted at `prev` (its family's dump failed then) counts nothing. A socket
-/// whose holder is unknown (another user's, or a Process that cannot be read) counts for no
-/// one, and one to the machine itself (loopback, or its own address at both ends) is no
-/// network traffic, as loopback is no interface (see [`interface_counters`]). Unsupported
-/// when no socket has a count, or at a run's first reading; returns the counters for the next
-/// reading as well.
-pub(crate) fn traffic(
-    now: i64,
-    sockets: &[Socket],
-    table: Option<&ProcessCountersTable>,
-    prev: Option<&TcpCounters>,
-) -> (Reading<Traffic>, Option<TcpCounters>) {
-    let counters = TcpCounters {
-        time: now,
-        by_inode: sockets
-            .iter()
-            .filter(|s| s.inode != 0)
-            .filter_map(|s| Some((s.inode, s.bytes?)))
-            .collect(),
-        uncounted: sockets
-            .iter()
-            .filter(|s| s.protocol == Protocol::Tcp && s.inode != 0 && s.bytes.is_none())
-            .map(|s| s.inode)
-            .collect(),
-    };
-    if counters.by_inode.is_empty() {
-        return (Reading::Unsupported, None);
-    }
-    let Some(prev) = prev.filter(|p| p.time < now) else {
-        return (Reading::Unsupported, Some(counters));
-    };
-    let by_pid = holders(table);
-    let mut processes: Vec<ProcessTraffic> = Vec::new();
-    let mut at: HashMap<ProcessId, usize> = HashMap::new();
-    for s in sockets {
-        let (SocketHolder::Pid(pid), Some(bytes)) = (s.holder, s.bytes) else {
-            continue;
-        };
-        let remote = s.remote.ip().to_canonical();
-        if remote.is_loopback() || remote == s.local.ip().to_canonical() {
-            continue;
-        }
-        let Some(&(id, name)) = by_pid.get(&pid) else { continue };
-        let moved = match prev.by_inode.get(&s.inode) {
-            Some(before) if bytes.received >= before.received && bytes.sent >= before.sent => TcpBytes {
-                received: bytes.received - before.received,
-                sent: bytes.sent - before.sent,
-            },
-            // Uncounted then: its bytes since are unknown, and all of them would be a spike.
-            None if prev.uncounted.contains(&s.inode) => continue,
-            // New since the previous reading, or a new socket under a reused inode.
-            _ => bytes,
-        };
-        let i = *at.entry(id).or_insert_with(|| {
-            processes.push(ProcessTraffic {
-                id,
-                name: name.clone(),
-                received: 0,
-                sent: 0,
-            });
-            processes.len() - 1
-        });
-        processes[i].received += moved.received;
-        processes[i].sent += moved.sent;
-    }
-    processes.sort_by(most_first);
-    let seconds = u32::try_from(now - prev.time).unwrap_or(u32::MAX);
-    (Reading::Value(Traffic { seconds, processes }), Some(counters))
-}
-
-/// The live table and the kept part of a new traffic reading `now`: the Processes that moved
-/// bytes, the top [`RETAINED`]. Both are one `Arc` when nothing is left out.
-pub(crate) fn keep_traffic(now: Traffic) -> (Arc<Traffic>, Arc<Traffic>) {
-    let moving = now.processes.iter().take_while(|p| p.moved() > 0).count().min(RETAINED);
-    if moving == now.processes.len() {
-        let all = Arc::new(now);
-        return (all.clone(), all);
-    }
-    let kept = Arc::new(Traffic {
-        seconds: now.seconds,
-        processes: now.processes[..moving].to_vec(),
-    });
-    (Arc::new(now), kept)
-}
-
-/// The traffic tables kept from `from` to `to` (inclusive), each once: consecutive seconds
-/// share one until the next reading.
-fn traffic_tables(timeline: &Timeline<Sample>, from: i64, to: i64) -> Vec<Arc<Traffic>> {
-    let mut tables: Vec<Arc<Traffic>> = Vec::new();
-    for (_, sample) in timeline.range(from, to) {
-        if let Reading::Value(table) = &sample.traffic
-            && tables.last().is_none_or(|l| !Arc::ptr_eq(l, table))
-        {
-            tables.push(table.clone());
-        }
-    }
-    tables
-}
-
-/// What each Process moved over `tables`, the most first; `None` when there are none.
-fn totals(tables: &[Arc<Traffic>]) -> Option<Vec<ProcessTraffic>> {
-    if tables.is_empty() {
-        return None;
-    }
-    let mut by_id: HashMap<ProcessId, ProcessTraffic> = HashMap::new();
-    for p in tables.iter().flat_map(|t| &t.processes) {
-        let total = by_id.entry(p.id).or_insert_with(|| ProcessTraffic {
-            received: 0,
-            sent: 0,
-            ..p.clone()
-        });
-        total.received += p.received;
-        total.sent += p.sent;
-    }
-    let mut totals: Vec<ProcessTraffic> = by_id.into_values().collect();
-    totals.sort_by(most_first);
-    Some(totals)
-}
-
-/// The order of traffic tables: the most bytes first, then by PID.
-fn most_first(a: &ProcessTraffic, b: &ProcessTraffic) -> std::cmp::Ordering {
-    b.moved().cmp(&a.moved()).then(a.id.pid.cmp(&b.id.pid))
+    /// The executable the holder runs, where it can be read: its Program.
+    pub program: Option<Arc<str>>,
 }
 
 /// Each process of `table` by PID, with its name.
@@ -622,7 +664,7 @@ fn holders(table: Option<&ProcessCountersTable>) -> HashMap<u32, (ProcessId, &Ar
 }
 
 /// The process holding a connection (not an Owner: that is what a folder belongs to).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Holder {
     Process {
         id: ProcessId,
@@ -636,7 +678,7 @@ pub enum Holder {
 }
 
 /// One open connection or listening socket.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Connection {
     pub protocol: Protocol,
     pub local: SocketAddr,
@@ -661,7 +703,7 @@ impl Connection {
 /// The connections open at one reading, most worth keeping first (see [`State`]), then by
 /// protocol and address. A connection still open at the next reading is the same `Arc` there,
 /// so the hour's tables share one copy of each.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Connections {
     pub list: Vec<Arc<Connection>>,
 }

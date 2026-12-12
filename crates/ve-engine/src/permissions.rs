@@ -1,9 +1,9 @@
 //! Permissions (CONTEXT.md): the approvals the user granted, one list kept in the settings.
 //! Granting happens where the user is asked (the app's Settings, or an agent's approval code,
-//! see [`crate::agents`]); the Live updates helper is asked for once granted, and a refused
-//! authentication forgets it again. Revoking can come from any client of the handle, so a revoke
-//! undoes the Permission fully here: it stops the Live updates helper, has the host remove the
-//! login entry, or refuses the agent from its next request on (a read, or a Proposal).
+//! see [`crate::agents`]); the Live updates and Traffic helpers are asked for once granted, and
+//! a refused authentication forgets them again. Revoking can come from any client of the
+//! handle, so a revoke undoes the Permission fully here: it stops a helper, has the host remove
+//! the login entry, or refuses the agent from its next request on (a read, or a Proposal).
 
 use crate::Engine;
 use parking_lot::Mutex;
@@ -16,6 +16,13 @@ use std::sync::Arc;
 pub enum Kind {
     /// Linux: the `fanotify` helper, run as root through pkexec while the app runs (ADR-0009).
     LiveHelper,
+    /// Linux: the `ve-nettrace` eBPF helper, run as root through pkexec while the app runs, which
+    /// makes Traffic complete: every protocol and every user's Processes (ADR-0020).
+    NetTrace,
+    /// Linux: `systemd-resolved`'s query monitor (`resolvectl monitor`, allowed through polkit)
+    /// while the app runs, which names each Destination by the name a Program asked DNS for
+    /// instead of its reverse-DNS name (#130).
+    ResolverMonitor,
     /// The app starts when the user logs in (ADR-0012).
     StartAtLogin,
     /// An agent (an MCP client of `ve mcp serve`) may read one Module.
@@ -35,6 +42,8 @@ impl Kind {
     pub fn subject(self) -> &'static str {
         match self {
             Kind::LiveHelper => "ve-fanotify",
+            Kind::NetTrace => "ve-nettrace",
+            Kind::ResolverMonitor => "systemd-resolved",
             Kind::StartAtLogin => "view-everything",
             Kind::Agent | Kind::AgentProposals => "agent",
         }
@@ -44,6 +53,8 @@ impl Kind {
     pub fn label(self) -> &'static str {
         match self {
             Kind::LiveHelper => "Live updates helper",
+            Kind::NetTrace => "Traffic helper",
+            Kind::ResolverMonitor => "Requested names monitor",
             Kind::StartAtLogin => "Start at login",
             Kind::Agent => "Agent access",
             Kind::AgentProposals => "Agent proposals",
@@ -54,6 +65,8 @@ impl Kind {
     pub fn revoke_note(self) -> &'static str {
         match self {
             Kind::LiveHelper => "Revoking stops the helper; it is not started again until granted again",
+            Kind::NetTrace => "Revoking stops the helper; Traffic is TCP only, your processes, until granted again",
+            Kind::ResolverMonitor => "Revoking stops the monitor; Destinations show reverse-DNS names until granted again",
             Kind::StartAtLogin => "Revoking removes the login entry",
             Kind::Agent => "Revoking refuses the agent's next request; it has to be approved again",
             Kind::AgentProposals => "Revoking refuses the agent's next Proposal; it has to be approved again",
@@ -119,7 +132,6 @@ pub struct Store {
 impl Store {
     /// Forgets the Permission of `kind` without undoing anything: what it allowed was refused
     /// where it was asked for (the helper's authentication prompt).
-    #[cfg(target_os = "linux")]
     pub(crate) fn forget(&self, kind: Kind) -> Result<(), String> {
         self.list.lock().retain(|p| p.kind != kind);
         self.save()
@@ -227,6 +239,8 @@ impl Permissions<'_> {
         let hooks = self.store().hooks.lock().clone();
         match kind {
             Kind::LiveHelper => self.engine.set_live_helper(false),
+            Kind::NetTrace => self.engine.set_net_helper(false),
+            Kind::ResolverMonitor => self.engine.set_resolver_monitor(false),
             Kind::StartAtLogin => {
                 let hooks = hooks.ok_or("Nothing here can remove the login entry")?;
                 (hooks.remove_login_entry)()?;

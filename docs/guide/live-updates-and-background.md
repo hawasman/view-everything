@@ -19,7 +19,7 @@ Each Task on the Work page says who started it. The ones the app starts on its o
 
 A Task the app started on its own also pauses when the machine is busy: after about 30 seconds of heavy CPU load (85% or more, the app's own share left out) or memory load (90% or more in use), it stops reading the disk, keeps its progress and waits. After about 2 quiet minutes it resumes. GPU load does not count. The load is read from the Performance samples, which are taken while the window is open or the app stays in the tray.
 
-The Work page, the Inspector, the rail's Work block, the status strip and the tray menu then say **Paused: the machine is busy**, with **Run anyway** where the page offers actions, which resumes it at once; it is not paused again. The rail counts it as Paused, not running ("Tasks · 1 Paused"). Syncing one Location during a paused Catch-up or periodic Sync, or Rescan during a paused Duplicate search (on Duplicates the button reads **Run anyway** meanwhile), runs that Task anyway too (at its background priority), so your request does not wait behind it. A Task you started never pauses.
+The Work page, the Inspector, the rail's Work block, the status strip and the tray menu then say **Paused: the machine is busy**, with **Run anyway** where the page offers actions, which resumes it at once; it is not paused again. The rail counts it as Paused, not running ("Tasks · 1 Paused"; in the new window, "1 Task Paused"). Syncing one Location during a paused Catch-up or periodic Sync, or Rescan during a paused Duplicate search (on Duplicates the button reads **Run anyway** meanwhile), runs that Task anyway too (at its background priority), so your request does not wait behind it. A Task you started never pauses.
 
 ## Live updates by platform
 

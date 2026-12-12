@@ -153,7 +153,7 @@ The one point in time the whole window shows: Live, or a chosen time. Each Modul
 _Avoid_: date, time cursor, position
 
 **Span**:
-A stretch of time chosen by dragging across the Timeline dock. Network totals traffic per Program and Destination over it; without a Span, Network reads the Moment.
+A stretch of time chosen by dragging across the Timeline dock or Network's graph, or by clicking a spike mark (the Span becomes that spike). Network totals Traffic per Program and Destination over it; without a Span, Network reads the Moment. Back to Live clears it; other Modules ignore it.
 _Avoid_: range, window, interval, selection (for this)
 
 **Process**:

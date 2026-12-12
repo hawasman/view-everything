@@ -21,7 +21,7 @@ sha256sums=('SKIP')
 
 pkgver() {
   cd "$pkgname"
-  printf '%s.r%s.g%s' "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)" \
+  printf '%s.r%s.g%s' "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1 | tr - _)" \
     "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 
@@ -36,8 +36,8 @@ build() {
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   # The package manager updates this build: no update checks.
-  cargo build --release --frozen -p ve-app --no-default-features
-  cargo build --release --frozen -p ve-cli -p ve-fanotify
+  cargo build --release --frozen -p ve-ui --no-default-features
+  cargo build --release --frozen -p ve-cli -p ve-fanotify -p ve-nettrace
 }
 
 package() {
@@ -47,12 +47,16 @@ package() {
   install -Dm755 target/release/ve-fanotify "$pkgdir/usr/libexec/view-everything/ve-fanotify"
   install -Dm644 packaging/linux/org.view-everything.fanotify.policy \
     "$pkgdir/usr/share/polkit-1/actions/org.view-everything.fanotify.policy"
+  install -Dm755 target/release/ve-nettrace "$pkgdir/usr/libexec/view-everything/ve-nettrace"
+  install -Dm644 packaging/linux/org.view-everything.nettrace.policy \
+    "$pkgdir/usr/share/polkit-1/actions/org.view-everything.nettrace.policy"
   install -Dm644 packaging/linux/io.github.hawasman.view-everything.desktop \
     "$pkgdir/usr/share/applications/io.github.hawasman.view-everything.desktop"
   install -Dm644 packaging/icons/view-everything.svg \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/view-everything.svg"
   install -Dm644 LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
   install -Dm644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
-  # Instrument Sans is compiled into the binary.
-  install -Dm644 crates/ve-app/assets/fonts/OFL-InstrumentSans.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
+  # Inter and IBM Plex Mono are compiled into the binary (by Rune).
+  install -Dm644 packaging/licenses/Inter-LICENSE.txt packaging/licenses/IBMPlexMono-LICENSE.txt \
+    -t "$pkgdir/usr/share/licenses/$pkgname/"
 }

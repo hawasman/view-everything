@@ -1,0 +1,45 @@
+[package]
+name = "ve-ui-model"
+description = "The View Everything window's logic that needs no UI toolkit, shared by every window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Checks GitHub Releases for a newer version. Builds another tool updates (the AUR package) turn it off.
+default = ["updater"]
+updater = ["dep:minisign-verify", "dep:serde_json", "dep:ureq", "dep:zip"]
+# Measurement hooks: VE_UPDATE_URL points the updater at a mock server.
+bench = []
+
+[dependencies]
+chrono = "0.4.45"
+dirs = "7.0.0"
+# Parses the Launcher's global shortcut into the key it grabs on X11, Windows and macOS.
+global-hotkey = "0.9"
+minisign-verify = { version = "0.3", optional = true }
+parking_lot = "0.13.0"
+png = "0.18"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1", optional = true }
+toml = "1.1.8"
+ureq = { version = "3.5.0", default-features = false, features = ["rustls"], optional = true }
+ve-core = { path = "../ve-core" }
+ve-engine = { path = "../ve-engine" }
+ve-scan = { path = "../ve-scan" }
+zip = { version = "9.1.3", default-features = false, features = ["deflate"], optional = true }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# Measures the freedesktop Trash for the Overview's Trash figure.
+trash = "5.2.9"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The desktop notification for an agent's approval request.
+zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+
+[dev-dependencies]
+minisign = "0.10"
+tempfile = "3.27.0"

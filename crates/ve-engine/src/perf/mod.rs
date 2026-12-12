@@ -1,15 +1,17 @@
 //! The Performance recorder (#37): once a second it reads the system's counters through a
 //! [`Backend`], turns two readings into a [`Sample`] and keeps the last hour of them on a
 //! [`Timeline`]. Every two seconds it also reads the process table (#50), the open network
-//! connections (#52) and the TCP traffic per Process (#71) from them. Readings a backend
+//! connections (#52) and the Traffic per Program and Destination (#71, #128) from them. Readings a backend
 //! cannot take are [`Reading::Unsupported`], never zero.
 //! Recording runs only while a client asks for it (the window is open, or keep-in-tray is on);
 //! the seconds it did not run are gaps.
 
+pub(crate) mod disk;
 mod linux;
 mod process;
 mod summary;
 
+pub use disk::{CAP, MINUTES_SPAN, Minute, MinuteProcess};
 pub use linux::LinuxBackend;
 use process::PrevProcesses;
 pub use process::{Details, Io, Process, ProcessCounters, ProcessCountersTable, ProcessId, Processes, RETAINED};
@@ -20,7 +22,7 @@ use crate::net::{Connections, Interface, InterfaceCounters, Socket, TcpCounters,
 use crate::timeline::{Moment, Timeline};
 use parking_lot::{Condvar, Mutex};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -39,7 +41,7 @@ const SECTOR: u64 = 512;
 
 /// A reading a backend can take, or `Unsupported` where it cannot (no reader on this
 /// platform, a missing file): distinct from zero.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Reading<T> {
     Value(T),
     Unsupported,
@@ -61,7 +63,7 @@ impl<T> From<Option<T>> for Reading<T> {
 }
 
 /// Which kind of core a logical CPU is, where the kernel says so.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CoreKind {
     Performance,
     Efficiency,
@@ -94,7 +96,7 @@ pub struct DiskCounters {
 }
 
 /// Memory composition, in bytes.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Memory {
     pub total: u64,
     /// Taken by programs: neither free nor cache.
@@ -108,7 +110,7 @@ pub struct Memory {
 }
 
 /// Swap space, in bytes; `total` 0 is a system without swap.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Swap {
     pub total: u64,
     pub used: u64,
@@ -161,7 +163,7 @@ pub fn platform_backend() -> Option<Box<dyn Backend>> {
 }
 
 /// One logical CPU in a sample.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Core {
     pub id: u32,
     pub kind: CoreKind,
@@ -169,7 +171,7 @@ pub struct Core {
     pub busy: Reading<f32>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Cpu {
     /// Busy share of the whole machine, 0 to 1.
     pub busy: Reading<f32>,
@@ -177,7 +179,7 @@ pub struct Cpu {
 }
 
 /// One block device's throughput over the second, in bytes per second.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Disk {
     /// One allocation per device, shared by every sample that names it.
     pub name: Arc<str>,
@@ -186,7 +188,7 @@ pub struct Disk {
 }
 
 /// The system at one second.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Sample {
     /// Unix seconds.
     pub time: i64,
@@ -204,7 +206,7 @@ pub struct Sample {
     /// The open connections as of this second (read every two seconds), the top
     /// [`net::RETAINED`](crate::net::RETAINED).
     pub connections: Reading<Arc<Connections>>,
-    /// The TCP traffic per Process as of this second (read with the connections), the top
+    /// The Traffic per Program and Destination as of this second (read with the connections), the top
     /// [`net::RETAINED`](crate::net::RETAINED) that moved bytes.
     pub traffic: Reading<Arc<Traffic>>,
 }
@@ -329,7 +331,7 @@ struct Reader {
     /// whole of them: the next reading reuses either when nothing changed.
     connections: Reading<Arc<Connections>>,
     live_connections: Option<Arc<Connections>>,
-    /// The kept part of the newest traffic per Process, which the seconds until the next show,
+    /// The kept part of the newest Traffic, which the seconds until the next show,
     /// and the TCP counters it was counted to, which the next counts from.
     traffic: Reading<Arc<Traffic>>,
     tcp: Option<TcpCounters>,
@@ -360,9 +362,14 @@ struct State {
     live_processes: Option<Arc<Processes>>,
     /// The newest connections, every one of them.
     live_connections: Option<Arc<Connections>>,
-    /// The newest traffic per Process, every Process of it.
+    /// The newest Traffic, every Flow of it.
     live_traffic: Option<Arc<Traffic>>,
+    /// Whether the recorder records: `requested` or `window`.
     recording: bool,
+    /// What [`Perf::set_recording`] asked for (keep-in-tray).
+    requested: bool,
+    /// A window holds recording on while open, whatever `requested` says ([`Perf::set_window`]).
+    window: bool,
     stopping: bool,
 }
 
@@ -376,6 +383,12 @@ pub(crate) struct Store {
     /// A client shows the process table: each process's I/O is read.
     process_io: AtomicBool,
     wake: Condvar,
+    /// The Timeline on disk, once [`Perf::open_disk`] gave it a folder.
+    disk: Mutex<Option<disk::Folder>>,
+    /// How many rollups were written, for readers that keep what they read.
+    minutes_written: AtomicU64,
+    /// What the Traffic helper counted, which the recorder takes while it counts.
+    pub(crate) complete: Arc<crate::net::helper::Complete>,
     repaint: Repaint,
 }
 
@@ -405,11 +418,16 @@ impl Perf {
                     live_connections: None,
                     live_traffic: None,
                     recording: false,
+                    requested: false,
+                    window: false,
                     stopping: false,
                 }),
                 watched: AtomicBool::new(false),
                 process_io: AtomicBool::new(false),
                 wake: Condvar::new(),
+                disk: Mutex::new(None),
+                minutes_written: AtomicU64::new(0),
+                complete: Arc::default(),
                 repaint,
             }),
         }
@@ -430,11 +448,31 @@ impl Perf {
         perf
     }
 
-    /// Turns recording on or off. Off parks the recorder; the seconds until it is turned on
-    /// again are a gap.
+    /// Turns recording on or off. Off parks the recorder (unless a window holds it on, see
+    /// [`Perf::set_window`]); the seconds until it is turned on again are a gap.
     pub fn set_recording(&self, on: bool) {
+        self.update_recording(|state| state.requested = on);
+    }
+
+    /// Whether a window is open: while one is, the recorder records whatever
+    /// [`Perf::set_recording`] last said, so a Settings change that turns keep-in-tray off
+    /// does not stop the Live view of an open window (#155).
+    pub fn set_window(&self, open: bool) {
+        self.update_recording(|state| state.window = open);
+    }
+
+    /// Whether the recorder records now.
+    pub fn is_recording(&self) -> bool {
+        self.inner.state.lock().recording
+    }
+
+    /// Applies `change` and, when that turned recording on or off, wakes the recorder and
+    /// starts a new run. A change that leaves it as it was keeps the run going: no gap.
+    fn update_recording(&self, change: impl FnOnce(&mut State)) {
         {
             let mut state = self.inner.state.lock();
+            change(&mut state);
+            let on = state.requested || state.window;
             if state.recording == on {
                 return;
             }
@@ -463,6 +501,40 @@ impl Perf {
     /// are dropped.
     pub fn tick(&self, now: i64) {
         self.inner.tick(now);
+    }
+
+    /// Keeps the Timeline in folder `dir` as well, capped at `cap` bytes (ADR-0019), and
+    /// loads the newest hour of samples recorded there before: the seconds since are a gap.
+    /// Samples recorded meanwhile stay; the loaded ones go before them.
+    pub fn open_disk(&self, dir: std::path::PathBuf, cap: u64) {
+        self.inner.attach_disk(dir, cap);
+        self.inner.load_disk();
+    }
+
+    /// Writes `minutes` (oldest first), rollups from elsewhere such as fixture Traffic, into
+    /// the Timeline folder as logs of their own, and returns the logs written. Readers of
+    /// [`Perf::minutes`] see them as newly written; marks folded from the rollups must be
+    /// folded again (`Net::refold_marks`), as they may be older than the newest folded.
+    pub fn import_minutes(&self, minutes: &[Minute]) -> std::io::Result<Vec<std::path::PathBuf>> {
+        let dir = self.inner.disk.lock().as_ref().map(|d| d.dir().to_path_buf());
+        let dir = dir.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no Timeline folder is open"))?;
+        let written = disk::import(&dir, minutes)?;
+        self.inner.minutes_written.fetch_add(1, Ordering::Relaxed);
+        Ok(written)
+    }
+
+    /// Writes the seconds recorded since the last minute ended to disk; they are otherwise
+    /// written once it ends. A quit calls this, through [`Drop`] or `Engine::shutdown`.
+    pub fn flush(&self) {
+        if let Some(disk) = self.inner.disk.lock().as_mut() {
+            disk.flush();
+        }
+    }
+
+    /// The per-minute rollups on disk from `from` to `to` (inclusive, by minute start), oldest
+    /// first; none without a folder.
+    pub fn minutes(&self, from: i64, to: i64) -> Vec<Minute> {
+        self.inner.minutes(from, to)
     }
 
     /// The newest sample, if any second of the last hour was recorded.
@@ -574,6 +646,8 @@ impl Drop for Perf {
     fn drop(&mut self) {
         self.inner.state.lock().stopping = true;
         self.inner.wake.notify_all();
+        // The seconds of the minute so far, written now rather than lost.
+        self.flush();
     }
 }
 
@@ -613,6 +687,58 @@ fn record(inner: &Arc<Store>) {
 }
 
 impl Store {
+    /// Starts keeping the Timeline in folder `dir`; see [`Perf::open_disk`]. Cheap: what is
+    /// there already is read by [`Store::load_disk`].
+    pub(crate) fn attach_disk(&self, dir: std::path::PathBuf, cap: u64) {
+        *self.disk.lock() = Some(disk::Folder::new(dir, cap));
+    }
+
+    /// Loads the newest hour recorded in the Timeline folder before the samples recorded
+    /// since it was attached, and rolls up its last minute if that was cut off.
+    pub(crate) fn load_disk(&self) {
+        let Some(dir) = self.disk.lock().as_ref().map(|d| d.dir().to_path_buf()) else {
+            return;
+        };
+        let (loaded, rolled) = disk::load(&dir);
+        let last = loaded
+            .last()
+            .map(|s| disk::minute_of(s.time))
+            .filter(|&m| rolled.is_none_or(|r| r < m));
+        let last_seconds: Vec<Arc<Sample>> = match last {
+            Some(m) => loaded.iter().filter(|s| disk::minute_of(s.time) == m).cloned().collect(),
+            None => Vec::new(),
+        };
+        {
+            let mut state = self.state.lock();
+            let current: Vec<(i64, Arc<Sample>)> = state.timeline.range(i64::MIN, i64::MAX).map(|(t, s)| (t, s.clone())).collect();
+            let first = current.first().map(|&(t, _)| t);
+            let mut timeline = Timeline::new(SPAN);
+            for sample in loaded.into_iter().filter(|s| first.is_none_or(|t| s.time < t)) {
+                timeline.push(sample.time, sample);
+            }
+            for (t, sample) in current {
+                timeline.push(t, sample);
+            }
+            state.timeline = timeline;
+        }
+        let Some(minute) = last else { return };
+        let mut slot = self.disk.lock();
+        let Some(disk) = slot.as_mut() else { return };
+        match disk.pending() {
+            // Nothing recorded since: the next tick rolls it up.
+            None => disk.set_pending(minute),
+            // Recording went on in a later minute: roll it up now.
+            Some(p) if minute < p => {
+                if let Some(rollup) = disk::roll_up(minute, &last_seconds) {
+                    disk.write_minute(&rollup);
+                    self.minutes_written.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            // The same minute: its rollup takes the loaded seconds from the Timeline.
+            Some(_) => {}
+        }
+    }
+
     /// Runs `f` on the Timeline, under its lock.
     pub(crate) fn timeline<R>(&self, f: impl FnOnce(&Timeline<Sample>) -> R) -> R {
         f(&self.state.lock().timeline)
@@ -623,6 +749,19 @@ impl Store {
     pub(crate) fn timeline_live<R>(&self, f: impl FnOnce(&Timeline<Sample>, Option<&Arc<Connections>>, Option<&Arc<Traffic>>) -> R) -> R {
         let state = self.state.lock();
         f(&state.timeline, state.live_connections.as_ref(), state.live_traffic.as_ref())
+    }
+
+    /// The per-minute rollups on disk from `from` to `to` (inclusive, by minute start), oldest
+    /// first; none without a folder. Read outside the lock, so a long range never holds up the
+    /// recorder.
+    pub(crate) fn minutes(&self, from: i64, to: i64) -> Vec<Minute> {
+        let dir = self.disk.lock().as_ref().map(|d| d.dir().to_path_buf());
+        dir.map_or_else(Vec::new, |dir| disk::minutes(&dir, from, to))
+    }
+
+    /// How many rollups this run wrote: a reader of [`Store::minutes`] reads again once it moved.
+    pub(crate) fn minutes_written(&self) -> u64 {
+        self.minutes_written.load(Ordering::Relaxed)
     }
 
     /// `from` to `to` (inclusive) cut into `buckets` equal slices, each with the highest
@@ -668,25 +807,51 @@ impl Store {
             reader.prev = Some((now, counters));
             (sample, live)
         };
-        let first = {
+        let mut disk = self.disk.lock();
+        // A finished minute is rolled up from its seconds before they can expire.
+        let finished = disk.as_mut().and_then(|d| d.finished_minute(now));
+        let (first, sample, rollup) = {
             let mut state = self.state.lock();
+            let rollup = finished.map(|minute| {
+                let samples: Vec<Arc<Sample>> = state.timeline.range(minute, minute + 59).map(|(_, s)| s.clone()).collect();
+                (minute, samples)
+            });
             state.timeline.expire(now);
             if let Some(live) = live {
                 state.live_processes = live.processes;
                 state.live_connections = live.connections;
                 state.live_traffic = live.traffic;
             }
-            let Some(sample) = sample else { return };
-            let first = state.timeline.is_empty();
-            state.timeline.push(now, Arc::new(sample));
-            first
+            let sample = sample.map(Arc::new);
+            let first = sample.is_some() && state.timeline.is_empty();
+            if let Some(sample) = &sample {
+                state.timeline.push(now, sample.clone());
+            }
+            (first, sample, rollup)
         };
+        if let Some(disk) = disk.as_mut() {
+            if let Some((minute, samples)) = rollup {
+                // The minute's seconds go to disk as one member, then its rollup.
+                disk.flush();
+                if let Some(rollup) = disk::roll_up(minute, &samples) {
+                    disk.write_minute(&rollup);
+                    self.minutes_written.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            if let Some(sample) = &sample {
+                disk.write(sample);
+            }
+        }
+        drop(disk);
+        if sample.is_none() {
+            return;
+        }
         if first || self.watched.load(Ordering::Relaxed) {
             (self.repaint)();
         }
     }
 
-    /// Reads the process table, the connections and the traffic per Process when they are due
+    /// Reads the process table, the connections and the Traffic when they are due
     /// (none yet, or the last are two seconds old), keeps their top parts in `reader` for the
     /// samples and returns the full tables for the live view: a table is `None` when there is
     /// none (it cannot be read, or this process reading only primes the next). `None` when no
@@ -702,7 +867,7 @@ impl Store {
         let io = self.process_io.load(Ordering::Relaxed);
         let machine_ticks = counters.cpu.value().map(|c| c.total.total);
         let read = reader.backend.processes(io);
-        let (connections, traffic) = read_connections(reader, now, read.value());
+        let (connections, traffic) = read_connections(reader, now, read.value(), &self.complete);
         let prev = reader.prev_processes.take().filter(|p| now > p.time && now - p.time <= MAX_STEP);
         reader.retained = Reading::Unsupported;
         let none = |connections, traffic| {
@@ -730,24 +895,39 @@ impl Store {
     }
 }
 
-/// Reads the connections and the TCP traffic per Process at second `now`, each holder found in
-/// the process table `table` read with them; keeps their top parts in `reader` and returns
-/// them all, each `None` when it cannot be read (traffic also at a run's first reading).
+/// Reads the connections and the Traffic at second `now`, each holder found in the process
+/// table `table` read with them; keeps their top parts in `reader` and returns them all, each
+/// `None` when it cannot be read (traffic also at a run's first reading). While the helper
+/// counts (`complete`), Traffic is what it counted, every protocol and user; otherwise the TCP
+/// counts of the user's own sockets.
 fn read_connections(
     reader: &mut Reader,
     now: i64,
     table: Option<&ProcessCountersTable>,
+    complete: &crate::net::helper::Complete,
 ) -> (Option<Arc<Connections>>, Option<Arc<Traffic>>) {
-    let Reading::Value(sockets) = reader.backend.connections() else {
-        reader.connections = Reading::Unsupported;
-        reader.live_connections = None;
-        reader.traffic = Reading::Unsupported;
-        reader.tcp = None;
-        return (None, None);
+    let (connections, tcp) = match reader.backend.connections() {
+        Reading::Value(sockets) => {
+            let prev_tcp = reader.tcp.take().filter(|p| now - p.time <= MAX_STEP);
+            let (traffic, tcp) = crate::net::traffic::traffic(now, &sockets, table, prev_tcp.as_ref());
+            reader.tcp = tcp;
+            let (live, kept) = crate::net::keep(
+                crate::net::connections(sockets, table, reader.live_connections.as_deref()),
+                reader.live_connections.as_ref(),
+                reader.connections.value(),
+            );
+            reader.connections = Reading::Value(kept);
+            reader.live_connections = Some(live.clone());
+            (Some(live), traffic)
+        }
+        Reading::Unsupported => {
+            reader.connections = Reading::Unsupported;
+            reader.live_connections = None;
+            reader.tcp = None;
+            (None, Reading::Unsupported)
+        }
     };
-    let prev_tcp = reader.tcp.take().filter(|p| now - p.time <= MAX_STEP);
-    let (traffic, tcp) = crate::net::traffic(now, &sockets, table, prev_tcp.as_ref());
-    reader.tcp = tcp;
+    let traffic = complete.take(now).map_or(tcp, Reading::Value);
     let live_traffic = match traffic {
         Reading::Value(traffic) => {
             let (live, kept) = crate::net::keep_traffic(traffic);
@@ -759,14 +939,7 @@ fn read_connections(
             None
         }
     };
-    let (live, kept) = crate::net::keep(
-        crate::net::connections(sockets, table, reader.live_connections.as_deref()),
-        reader.live_connections.as_ref(),
-        reader.connections.value(),
-    );
-    reader.connections = Reading::Value(kept);
-    reader.live_connections = Some(live.clone());
-    (Some(live), live_traffic)
+    (connections, live_traffic)
 }
 
 /// A platform with no reader: nothing is ever recorded.
@@ -783,3 +956,6 @@ impl Backend for NoBackend {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

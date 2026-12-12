@@ -10,7 +10,7 @@ out="$root/dist"
 
 cd "$root"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
-cargo build --release -p ve-app -p ve-cli --locked
+cargo build --release -p ve-ui -p ve-cli --locked
 
 rm -rf "$appdir"
 icons="$appdir/usr/share/icons/hicolor"

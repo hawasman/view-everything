@@ -11,7 +11,7 @@ pub const RETAINED: usize = 200;
 
 /// A process for as long as it runs: its PID and its start time (clock ticks after boot). A
 /// recycled PID has another start time, so it is another process.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct ProcessId {
     pub pid: u32,
     pub start: u64,
@@ -19,7 +19,7 @@ pub struct ProcessId {
 
 /// Bytes a process read from and wrote to storage: cumulative in [`ProcessCounters`], per
 /// second in [`Process`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Io {
     pub read: u64,
     pub write: u64,
@@ -50,7 +50,7 @@ pub struct ProcessCountersTable {
 }
 
 /// One process in a sample.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Process {
     pub id: ProcessId,
     pub ppid: u32,
@@ -67,7 +67,7 @@ pub struct Process {
 
 /// The process table of a sample: read every two seconds, so a second between two readings
 /// shows the one before it (see `time`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Processes {
     /// The second it was read, Unix seconds.
     pub time: i64,
