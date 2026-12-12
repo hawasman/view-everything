@@ -1,17 +1,16 @@
 //! Fixture Traffic for the UI sandbox and tests (#132): a day of per-minute rollups (ADR-0019)
 //! written into a Timeline folder, with a spike, a new Program and a new Destination in it, so
-//! Network has marks to show on a machine that recorded none. `ve ui fixture-traffic` writes it;
-//! nothing in the app does.
+//! Network has marks to show on a machine that recorded none. `ve ui fixture-traffic` gives it to
+//! the running app (the socket's `fixture-traffic`), or writes it into a folder when none runs;
+//! nothing else in the app does.
 
 use super::traffic::{Bytes, Flow};
 use crate::perf::Minute;
-use flate2::Compression;
-use flate2::write::GzEncoder;
-use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 const MB: u64 = 1024 * 1024;
+#[cfg(test)]
 const DAY: i64 = 86_400;
 
 /// The Programs of the fixture, by executable path.
@@ -84,26 +83,10 @@ pub fn minutes(now: i64) -> Vec<Minute> {
 }
 
 /// Writes [`minutes`] into Timeline folder `dir` (made if missing), one log per day as the
-/// recorder writes them, and returns the logs written.
+/// recorder writes them, and returns the logs written. For a folder no running app records
+/// into: a running one is given them through `Perf::import_minutes` and `Net::refold_marks`.
 pub fn write(dir: &Path, now: i64) -> io::Result<Vec<PathBuf>> {
-    std::fs::create_dir_all(dir)?;
-    let mut days: BTreeMap<i64, Vec<Minute>> = BTreeMap::new();
-    for m in minutes(now) {
-        days.entry(m.time.div_euclid(DAY) * DAY).or_default().push(m);
-    }
-    let mut written = Vec::new();
-    for minutes in days.into_values() {
-        let path = dir.join(format!("minutes-{}.jsonl.gz", minutes[0].time));
-        let mut log = GzEncoder::new(Vec::new(), Compression::default());
-        for m in &minutes {
-            let mut line = serde_json::to_vec(m).map_err(io::Error::other)?;
-            line.push(b'\n');
-            log.write_all(&line)?;
-        }
-        std::fs::write(&path, log.finish()?)?;
-        written.push(path);
-    }
-    Ok(written)
+    crate::perf::disk::import(dir, &minutes(now))
 }
 
 #[cfg(test)]

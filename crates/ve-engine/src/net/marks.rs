@@ -23,6 +23,13 @@ pub const SPIKE_PERCENTILE: f64 = 0.99;
 pub const SPIKE_AT_LEAST: u64 = 10 * 1024 * 1024;
 
 /// How far back the minutes a spike is measured against reach: 7 days.
+///
+/// With less history (a new install, a Timeline under 7 days) the baseline is every minute
+/// there is: no minimum history is waited for. The percentile is by nearest rank, so with
+/// under 100 minutes it is the busiest of them, and a minute must move more than every earlier
+/// one (and [`SPIKE_AT_LEAST`]). Only the very first minute recorded, with nothing before it to
+/// stand out from, is never a spike. A spike well above everything else is marked from the
+/// second minute on, and a machine that is always busy is not marked while its history fills.
 pub const SPIKE_BASELINE: i64 = 7 * 86_400;
 
 /// A run of consecutive spike minutes: from the first minute's start to the last's end.
@@ -167,7 +174,8 @@ fn remove(sorted: &mut Vec<u64>, value: u64) {
 }
 
 /// What a minute must move more than to be a spike: the [`SPIKE_PERCENTILE`] of the `sorted`
-/// minutes before it (nearest rank), and no less than just under [`SPIKE_AT_LEAST`].
+/// minutes before it (nearest rank), and no less than just under [`SPIKE_AT_LEAST`] (see
+/// [`SPIKE_BASELINE`] for little history).
 fn threshold(sorted: &[u64]) -> u64 {
     let floor = SPIKE_AT_LEAST - 1;
     if sorted.is_empty() {
@@ -267,6 +275,24 @@ mod tests {
         let mut minutes = steady(0, 500, 0);
         minutes.push(minute(500 * 60, &[("curl", "10.0.0.2", 9 * MB, 9 * MB)]));
         assert_eq!(folded(&minutes).spikes(0, i64::MAX), vec![]);
+    }
+
+    #[test]
+    fn with_little_history_a_spike_is_measured_against_what_there_is() {
+        // Two minutes of history: a download after a quiet minute is a spike.
+        let first = [
+            minute(0, &[("firefox", "10.0.0.1", MB, 0)]),
+            minute(60, &[("steam", "10.0.0.7", 3_000 * MB, 0)]),
+        ];
+        assert_eq!(folded(&first).spikes(0, i64::MAX).len(), 1);
+        // An hour of history: above its busiest minute is a spike, at it is not.
+        let mut minutes = steady(0, 59, 20 * MB);
+        minutes.push(minute(59 * 60, &[("firefox", "10.0.0.1", 30 * MB, 0)]));
+        minutes.push(minute(60 * 60, &[("firefox", "10.0.0.1", 30 * MB, 0)]));
+        minutes.push(minute(61 * 60, &[("steam", "10.0.0.7", 3_000 * MB, 0)]));
+        let marks = folded(&minutes);
+        let starts: Vec<i64> = marks.spikes(0, i64::MAX).iter().map(|s| s.from).collect();
+        assert_eq!(starts, [59 * 60, 61 * 60], "the first above 20 MB, and the download");
     }
 
     #[test]

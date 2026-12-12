@@ -1,6 +1,6 @@
-//! The app around the window, as ve-app's `Host` (ADR-0012, ADR-0016): the single-instance
-//! engine socket, the Engine, the sampler that hands its readings to the window, and the socket's
-//! `ui` method, which runs `ve ui` commands on the window's UI thread.
+//! The app around the window (ADR-0012, ADR-0016): the single-instance engine socket, the
+//! Engine, the sampler that hands its readings to the window, and the socket's `ui` method,
+//! which runs `ve ui` commands on the window's UI thread.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::sync_channel;
@@ -53,10 +53,41 @@ pub fn single_instance(login: bool, problems: &mut Vec<String>) -> Option<Listen
     }
 }
 
+/// Whether a start holds Live updates back: a login start on Linux with the helper's Permission
+/// held, where starting `ve-fanotify` would ask for a password the moment the user logs in.
+/// The Overview and the tray offer Start ([`start_live`]).
+pub fn hold_live_at_login(settings: &Settings, login: bool) -> bool {
+    login && cfg!(target_os = "linux") && settings.has(ve_engine::permissions::Kind::LiveHelper)
+}
+
+/// Starts the Live updates a login start held back, if the helper's Permission is still held
+/// (another client may have revoked it meanwhile).
+pub fn start_live(s: &mut State) {
+    if !end_live_hold(s) {
+        return;
+    }
+    if let Some(engine) = &s.engine
+        && engine.permissions().has(ve_engine::permissions::Kind::LiveHelper)
+    {
+        engine.set_live_helper(true);
+    }
+}
+
+/// Ends a login start's hold on Live updates without starting them (Settings decides now):
+/// whether one was held.
+pub fn end_live_hold(s: &mut State) -> bool {
+    let held = std::mem::replace(&mut s.live_held, false);
+    if held {
+        crate::tray::show_live_held(false);
+    }
+    held
+}
+
 /// Starts the Engine with the user's Settings and the Volumes mounted now. `repaint` runs
-/// whenever something the window shows changed.
-pub fn start_engine(settings: &Settings, categories: ve_core::CategoryMap, repaint: ve_engine::Repaint) -> Arc<Engine> {
-    let mounted = ve_scan::discover_volumes();
+/// whenever something the window shows changed. `hold_live`: leave Live updates off for now
+/// ([`hold_live_at_login`]).
+pub fn start_engine(settings: &Settings, categories: ve_core::CategoryMap, hold_live: bool, repaint: ve_engine::Repaint) -> Arc<Engine> {
+    let mounted = volumes();
     let indexed: Vec<_> = mounted.iter().filter(|v| settings.is_indexed(v)).cloned().collect();
     let config = Config {
         index_path: ve_core::paths::index_path(),
@@ -65,7 +96,7 @@ pub fn start_engine(settings: &Settings, categories: ve_core::CategoryMap, repai
         volumes: indexed,
         remotes: settings.remotes.clone(),
         categories,
-        live_helper: settings.has(ve_engine::permissions::Kind::LiveHelper),
+        live_helper: settings.has(ve_engine::permissions::Kind::LiveHelper) && !hold_live,
     };
     let engine = Engine::start(config, repaint);
     engine.set_duplicate_exclusions(settings.duplicate_exclusions.clone());
@@ -81,6 +112,43 @@ pub fn start_engine(settings: &Settings, categories: ve_core::CategoryMap, repai
         .proposals()
         .set_on_proposal(Box::new(ve_ui_model::agent_notice::show_proposal));
     Arc::new(engine)
+}
+
+/// The Volumes mounted now. With the `bench` feature: only `VE_BENCH_MOUNT`'s synthetic Volume
+/// (examples/gen_index.rs) when set, only the mount points listed in `VE_VOLUMES`, and a network
+/// share at `VE_FAKE_SHARE` that is not really there (screenshots).
+fn volumes() -> Vec<ve_scan::VolumeInfo> {
+    #[cfg_attr(not(feature = "bench"), allow(unused_mut))]
+    let mut volumes = ve_scan::discover_volumes();
+    #[cfg(feature = "bench")]
+    {
+        if let Some(mount) = std::env::var_os("VE_BENCH_MOUNT") {
+            volumes = vec![ve_scan::VolumeInfo {
+                mount: mount.into(),
+                identity: "bench".into(),
+                fs_type: "ext4".into(),
+                label: "bench".into(),
+                removable: false,
+                network: false,
+                read_only: true,
+            }];
+        }
+        if let Ok(list) = std::env::var("VE_VOLUMES") {
+            volumes.retain(|v| list.split(',').any(|m| v.mount == std::path::Path::new(m)));
+        }
+        if let Some(mount) = std::env::var_os("VE_FAKE_SHARE") {
+            volumes.push(ve_scan::VolumeInfo {
+                mount: mount.into(),
+                identity: "nfs:nas.local:/export".into(),
+                fs_type: "nfs4".into(),
+                label: "nas.local:/export".into(),
+                removable: false,
+                network: true,
+                read_only: false,
+            });
+        }
+    }
+    volumes
 }
 
 /// Wakes the sampler: the Engine's repaint.

@@ -71,6 +71,7 @@ fn view(s: &State, _: &mut Cx<State>, p: &Palette) -> El {
         .scroll(rune::ScrollSpec::default())
         .gap(theme::GAP)
         .child(head(o, p))
+        .children(s.live_held.then(|| live_held(p)))
         .child(answers(o, p))
         .child(kpis(o, p))
         .child(
@@ -99,6 +100,33 @@ fn view(s: &State, _: &mut Cx<State>, p: &Palette) -> El {
                 .child(largest(o, p))
                 .child(recent(s, o, p)),
         )
+}
+
+/// Live updates held back at a login start (Linux: the helper would ask for a password at login),
+/// with Start, as the tray offers.
+fn live_held(p: &Palette) -> El {
+    card("overview/live-held", p).child(
+        row()
+            .w_full()
+            .gap(theme::GAP)
+            .center_y()
+            .child(
+                text("Live updates have not started: a login start leaves them off, to spare you the password prompt. Until then, changes are found when a Volume is synced.")
+                    .font(theme::BODY)
+                    .color(p.text)
+                    .wrap()
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+            .child(widgets::button(
+                "overview/live-held/start",
+                "Start",
+                Button::Secondary,
+                false,
+                p,
+                |s: &mut State, _| crate::host::start_live(s),
+            )),
+    )
 }
 
 /// A card: the surface every panel sits on.
@@ -382,8 +410,8 @@ fn lane(ix: usize, l: &Location, now: i64, p: &Palette) -> El {
         }
     }
     if share(l.lane.unindexed) >= SLIVER {
-        // Rune draws no fill pattern, so Unindexed Space is a flat tone rather than ve-app's
-        // hatching; the legend shows the same tone.
+        // Rune draws no fill pattern, so Unindexed Space is a flat tone rather than a hatching;
+        // the legend shows the same tone.
         bar = bar.child(segment(
             format!("overview/lane/{ix}/unindexed"),
             l.lane.unindexed,
@@ -777,5 +805,19 @@ mod tests {
         let mut s = State::default();
         explore("type:video".to_owned())(&mut s);
         assert_eq!((s.page, s.query.text.as_str()), (Page::Browse, "type:video"));
+    }
+
+    #[test]
+    fn live_updates_held_at_login_show_a_card_whose_start_ends_the_hold() {
+        assert!(runtime(false, theme::WINDOW).presented("overview/live-held").is_none());
+        let mut rt = runtime(false, theme::WINDOW);
+        rt.update(|s, _| s.live_held = true);
+        rt.frame(0.1);
+        assert!(rt.a11y_json().contains("Live updates have not started"));
+        rt.click("overview/live-held/start");
+        rt.frame(0.2);
+        assert!(!rt.state.live_held);
+        rt.frame(0.3);
+        assert!(rt.presented("overview/live-held").is_none());
     }
 }

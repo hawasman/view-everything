@@ -2,10 +2,10 @@
 //! same Location wherever it is listed, and how it is shown. [`Remote`] and [`SyncState`] list
 //! the kinds; `Remote::kind_impl` and [`SyncState::remote`] are the only `match`es over them
 //! here. What a kind does over the network is in ve-scan's module of the same name, its fields
-//! in the Remote dialog in ve-app's `remote_form`.
+//! in the Remote dialog in ve-ui's `remote_form`.
 //!
 //! A new kind is a module here implementing `RemoteKind`, a variant of [`Remote`] and one at the
-//! end of [`SyncState`], a module in ve-scan implementing its `Protocol`, and a form in ve-app;
+//! end of [`SyncState`], a module in ve-scan implementing its `Protocol`, and a form in ve-ui;
 //! each crate's list of kinds (the `match`es here, `ve_scan::remote::protocol` and
 //! `volume_protocol`, `RemoteForms::new`) gains a line.
 

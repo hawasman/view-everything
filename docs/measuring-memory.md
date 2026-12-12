@@ -5,7 +5,7 @@ How the numbers in [#31](https://github.com/hawasman/view-everything/issues/31) 
 ## A large Index
 
 ```bash
-cargo build -p ve-app --release --features bench --examples
+cargo build -p ve-ui --release --features bench --examples
 target/release/examples/gen_index 5000000 /path/to/scratch/index-5m.bin synthetic
 ```
 
@@ -21,7 +21,7 @@ target/release/examples/mem_report /path/to/scratch/index-5m.bin [/path/to/a/rea
 
 - **What it measures:** it loads the Index, saves it unchanged, makes 1,000 inserts with no `idle()` after them (as Live and journal polls do) and saves again, then builds what the engine keeps beside it: FileOrder, a View for the empty Query, for `ext:mp4` and for the name Query `file-4999`, Category sums and the Duplicates search.
 - **The save check:** below the table it says whether the unchanged save is byte for byte the file it loaded. For an Index of the current format (9) it must be; one of format 5 to 8 is converted on load, so its save differs.
-- **Not the Treemap layout:** the Treemap is the window's, so `mem_report` does not build it. Its size follows the window and the Depth, not the Index: at most `MAX_TILES` (15,000, in `crates/ve-app/src/treemap.rs`) tiles of 72 bytes, about 1 MiB. The figures on #31 were taken by counting the tiles of a layout of an Index of `/usr`; the synthetic Index lays out as a single tile, its 50k equal folders each below the minimum tile size.
+- **Not the Treemap layout:** the Treemap is the window's, so `mem_report` does not build it. Its size follows the window and the Depth, not the Index: at most `MAX_TILES` (15,000, in `crates/ve-ui-model/src/treemap.rs`) tiles of 72 bytes, about 1 MiB. The figures on #31 were taken by counting the tiles of a layout of an Index of `/usr`; the synthetic Index lays out as a single tile, its 50k equal folders each below the minimum tile size.
 - **With a folder:** it also adds the folder as a second Location and Syncs it, to show what a Sync leaves on top of a loaded Index.
 - **The table:** each row gives how long the phase took, the heap bytes held, the peak while building, live heap, and RSS before and after `malloc_trim`. A counting global allocator supplies the heap figures.
 - **Query speed:** the `ext:mp4` and `file-4999` rows read the name of every Entry, so their times show what reading names costs (ADR-0017). Run each build two or three times; the first run after building pays for a cold page cache.
@@ -49,7 +49,7 @@ The app runs in the UI sandbox (see `AGENTS.md`), with a `VE_BIN` wrapper script
 **Attribution:** use jemalloc heap profiling with the `profiling` build, so the profile has symbols:
 
 ```bash
-cargo build -p ve-app --profile profiling --features bench
+cargo build -p ve-ui --profile profiling --features bench
 # in the wrapper:
 LD_PRELOAD=/usr/lib/libjemalloc.so.2 \
 MALLOC_CONF=prof:true,prof_active:true,lg_prof_sample:18,lg_prof_interval:28,prof_prefix:/tmp/ve/ve
@@ -61,9 +61,9 @@ jeprof --text --cum --show_bytes target/profiling/view-everything /tmp/ve/ve.<pi
 
 ## Idle RSS of the two toolkits
 
-How the table on [#86](https://github.com/hawasman/view-everything/issues/86) compares ve-app (gpui-kit) with a Rune window (ADR-0018). Same method for both:
+How the table on [#86](https://github.com/hawasman/view-everything/issues/86) compared the gpui-kit window (`ve-app`, removed in 0.3) with a Rune window (ADR-0018). Same method for both:
 
-- **Release builds:** `cargo build --release -p ve-app -p spike-rune`.
+- **Release builds:** `cargo build --release -p ve-app -p spike-rune` (both crates are gone since 0.3; the window is now `ve-ui`).
 - **An empty Index:** each run starts a fresh UI sandbox with `VE_SANDBOX_VOLUME` set to an empty folder under `/tmp`, so the only Volume holds no Entries and the Sync on launch finds nothing.
 - **Idle:** wait 60 s after start, then read `/proc/<pid>/status` every 2 s for 60 s (30 samples). Find the pid by the sandbox's name in `/proc/<pid>/environ`, so another sandbox's app is never measured.
 - **What to report:** the median of `RssAnon + VmSwap` and of `VmRSS` per run, three runs each, toolkits alternating.

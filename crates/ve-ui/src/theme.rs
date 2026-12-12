@@ -1,6 +1,6 @@
 //! The look of the window: every colour, size and gap a page uses, light and dark.
 //!
-//! The `achromatic-ledger` style of ADR-0015, as ve-app draws it (`crates/ve-app/src/theme.rs`):
+//! The `achromatic-ledger` style of ADR-0015:
 //! no colour on chrome, one near-black (white in dark) primary per screen, grey secondaries, 1px
 //! edges, 8px card corners, five type sizes, one gap. Teal (`accent`) is the one data hue. Pages
 //! take colours from [`Palette`] and sizes from the constants here, never literals of their own.

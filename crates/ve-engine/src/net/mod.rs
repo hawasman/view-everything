@@ -391,6 +391,13 @@ impl Net {
         self.folded_marks(to).new_marks(from, to)
     }
 
+    /// Forgets the folded marks, so the next read folds every rollup of the 30 days again:
+    /// for after rollups older than the newest folded were written ([`Perf::import_minutes`]),
+    /// which folding on from the newest would never see.
+    pub fn refold_marks(&self) {
+        *self.marks.lock() = marks::Marks::default();
+    }
+
     /// The marks with every rollup of the 30 days up to `now` folded in: the first call reads
     /// them all, later ones only those written since.
     fn folded_marks(&self, now: i64) -> parking_lot::MutexGuard<'_, marks::Marks> {

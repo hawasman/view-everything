@@ -48,7 +48,7 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - name: GPUI system libraries
+      - name: Linux libraries
         if: runner.os == 'Linux'
         run: >
           sudo apt-get update && sudo apt-get install -y pkg-config libxkbcommon-dev libxkbcommon-x11-dev
@@ -62,7 +62,7 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         shell: bash
         timeout-minutes: 20
-        run: crates/ve-ui/snap-all.sh target/snaps target/debug/view-everything-rune
+        run: crates/ve-ui/snap-all.sh target/snaps target/debug/view-everything
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         with:
@@ -93,7 +93,7 @@ jobs:
         shell: bash
         # Each command has its own deadline in the script (SNAP_TIMEOUT); this one bounds the step.
         timeout-minutes: 20
-        run: crates/ve-ui/snap-all.sh target/snaps target/debug/view-everything-rune
+        run: crates/ve-ui/snap-all.sh target/snaps target/debug/view-everything
       - uses: actions/upload-artifact@v4
         if: always()
         with:

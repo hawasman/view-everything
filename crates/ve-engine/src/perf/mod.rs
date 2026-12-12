@@ -6,7 +6,7 @@
 //! Recording runs only while a client asks for it (the window is open, or keep-in-tray is on);
 //! the seconds it did not run are gaps.
 
-mod disk;
+pub(crate) mod disk;
 mod linux;
 mod process;
 mod summary;
@@ -366,7 +366,7 @@ struct State {
     live_traffic: Option<Arc<Traffic>>,
     /// Whether the recorder records: `requested` or `window`.
     recording: bool,
-    /// What [`Perf::set_recording`] asked for (keep-in-tray, or ve-app's open window).
+    /// What [`Perf::set_recording`] asked for (keep-in-tray).
     requested: bool,
     /// A window holds recording on while open, whatever `requested` says ([`Perf::set_window`]).
     window: bool,
@@ -509,6 +509,18 @@ impl Perf {
     pub fn open_disk(&self, dir: std::path::PathBuf, cap: u64) {
         self.inner.attach_disk(dir, cap);
         self.inner.load_disk();
+    }
+
+    /// Writes `minutes` (oldest first), rollups from elsewhere such as fixture Traffic, into
+    /// the Timeline folder as logs of their own, and returns the logs written. Readers of
+    /// [`Perf::minutes`] see them as newly written; marks folded from the rollups must be
+    /// folded again (`Net::refold_marks`), as they may be older than the newest folded.
+    pub fn import_minutes(&self, minutes: &[Minute]) -> std::io::Result<Vec<std::path::PathBuf>> {
+        let dir = self.inner.disk.lock().as_ref().map(|d| d.dir().to_path_buf());
+        let dir = dir.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no Timeline folder is open"))?;
+        let written = disk::import(&dir, minutes)?;
+        self.inner.minutes_written.fetch_add(1, Ordering::Relaxed);
+        Ok(written)
     }
 
     /// Writes the seconds recorded since the last minute ended to disk; they are otherwise

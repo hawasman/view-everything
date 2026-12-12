@@ -21,7 +21,7 @@ sha256sums=('SKIP')
 
 pkgver() {
   cd "$pkgname"
-  printf '%s.r%s.g%s' "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)" \
+  printf '%s.r%s.g%s' "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1 | tr - _)" \
     "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 
@@ -36,7 +36,7 @@ build() {
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   # The package manager updates this build: no update checks.
-  cargo build --release --frozen -p ve-app --no-default-features
+  cargo build --release --frozen -p ve-ui --no-default-features
   cargo build --release --frozen -p ve-cli -p ve-fanotify -p ve-nettrace
 }
 
@@ -56,6 +56,7 @@ package() {
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/view-everything.svg"
   install -Dm644 LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
   install -Dm644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
-  # Instrument Sans is compiled into the binary.
-  install -Dm644 crates/ve-app/assets/fonts/OFL-InstrumentSans.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
+  # Inter and IBM Plex Mono are compiled into the binary (by Rune).
+  install -Dm644 packaging/licenses/Inter-LICENSE.txt packaging/licenses/IBMPlexMono-LICENSE.txt \
+    -t "$pkgdir/usr/share/licenses/$pkgname/"
 }
