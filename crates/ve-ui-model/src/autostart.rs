@@ -2,15 +2,10 @@
 //! highest privileges (Windows) or a LaunchAgent (macOS). The started app gets `--hidden`: it
 //! starts in the tray, with no window.
 
-/// The flag a login start carries.
+/// The flag a login start carries: the window starts in the tray, with none open.
 pub const LOGIN_FLAG: &str = "--hidden";
-/// What login entries written before 0.3 pass (the earlier window); still read as a login start.
+/// What login entries written before 0.3 pass; the window reads it as a login start too.
 pub const OLD_LOGIN_FLAG: &str = "--login";
-
-/// Whether this process was started by a login entry.
-pub fn started_at_login() -> bool {
-    std::env::args().any(|a| a == LOGIN_FLAG || a == OLD_LOGIN_FLAG)
-}
 
 /// What a login start runs: the AppImage when running from one (its mount point is temporary),
 /// else this executable.

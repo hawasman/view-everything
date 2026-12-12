@@ -1,4 +1,4 @@
-# Dependencies are audited with cargo-audit; five kinds of "unmaintained" stay
+# Dependencies are audited with cargo-audit; six "unmaintained" crates stay
 
 `cargo audit` (RustSec) must report no vulnerabilities and no yanked crate. The zip crate was the first fixed this way: 2.6.1 carried RUSTSEC-2026-0367/0368/0369 and GHSA-m665-v7pm-7grj, and is now 9.1.3. The self-updater never calls `ZipArchive::extract`: it reads the one entry named exactly `view-everything.exe` into memory and refuses it if it is a symlink, so a downloaded zip cannot write anywhere. Tests cover `..` names, absolute names and a symlink entry. At the move to Rune (0.3.0-rc.3), serde_json 1.0.154 (RUSTSEC-2026-0649/0650/0659) and url 2.5.8 (RUSTSEC-2026-0592) went to 1.0.157 and 2.5.9, and the yanked async-executor, pin-project-lite and serde 1.0.229 to their next releases.
 

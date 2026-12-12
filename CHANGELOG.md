@@ -7,7 +7,7 @@ Third release candidate of v0.3.0: the window is new. It is drawn with Rune inst
 ### The new window
 - One window on Rune for every Module: Overview, Browse (lists, the Treemap, Filters, Compare with), Cleaner, Duplicates (grouped by folder), Performance, Network, Apps, Work (with Proposals) and Settings, around the same Query box, rail, Inspector, Timeline dock and status strip. Light and Dark follow your choice in Settings, as before.
 - The keyboard, the rail and `ve ui` drive the window through the same list of commands.
-- The tray shows the app's icon on every platform. Its menu: Open, Launcher, Sync now, the running Tasks, **Run anyway** while a Task is Paused, Proposals (with how many wait) and Quit; after a login start that held Live updates back, **Live updates paused: Start**, which the Overview offers too.
+- The tray shows the app's icon on every platform. Its menu: Open, Launcher, Sync now, the running Tasks, **Run anyway** while a Task is Paused, Proposals (with how many wait) and Quit; after a login start that held Live updates back, **Start Live updates**, which the Overview offers too.
 - Start at login now starts the app with `--hidden` (in the tray, no window). A login entry made by an earlier version, which passes `--login`, still works.
 - The fonts are Inter and IBM Plex Mono (built in), instead of Instrument Sans.
 - On Windows, the app icon is embedded in `view-everything.exe` and set on the Start menu shortcut and in Add/Remove Programs.

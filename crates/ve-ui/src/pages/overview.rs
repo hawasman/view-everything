@@ -71,7 +71,7 @@ fn view(s: &State, _: &mut Cx<State>, p: &Palette) -> El {
         .scroll(rune::ScrollSpec::default())
         .gap(theme::GAP)
         .child(head(o, p))
-        .children(s.live_paused.then(|| live_paused(p)))
+        .children(s.live_held.then(|| live_held(p)))
         .child(answers(o, p))
         .child(kpis(o, p))
         .child(
@@ -104,14 +104,14 @@ fn view(s: &State, _: &mut Cx<State>, p: &Palette) -> El {
 
 /// Live updates held back at a login start (Linux: the helper would ask for a password at login),
 /// with Start, as the tray offers.
-fn live_paused(p: &Palette) -> El {
-    card("overview/live-paused", p).child(
+fn live_held(p: &Palette) -> El {
+    card("overview/live-held", p).child(
         row()
             .w_full()
             .gap(theme::GAP)
             .center_y()
             .child(
-                text("Live updates are paused: not started at login, to spare you the password prompt. Changes are found when a Volume is synced.")
+                text("Live updates have not started: a login start leaves them off, to spare you the password prompt. Until then, changes are found when a Volume is synced.")
                     .font(theme::BODY)
                     .color(p.text)
                     .wrap()
@@ -119,7 +119,7 @@ fn live_paused(p: &Palette) -> El {
                     .min_w(0.0),
             )
             .child(widgets::button(
-                "overview/live-paused/start",
+                "overview/live-held/start",
                 "Start",
                 Button::Secondary,
                 false,
@@ -809,15 +809,15 @@ mod tests {
 
     #[test]
     fn live_updates_held_at_login_show_a_card_whose_start_ends_the_hold() {
-        assert!(runtime(false, theme::WINDOW).presented("overview/live-paused").is_none());
+        assert!(runtime(false, theme::WINDOW).presented("overview/live-held").is_none());
         let mut rt = runtime(false, theme::WINDOW);
-        rt.update(|s, _| s.live_paused = true);
+        rt.update(|s, _| s.live_held = true);
         rt.frame(0.1);
-        assert!(rt.a11y_json().contains("Live updates are paused"));
-        rt.click("overview/live-paused/start");
+        assert!(rt.a11y_json().contains("Live updates have not started"));
+        rt.click("overview/live-held/start");
         rt.frame(0.2);
-        assert!(!rt.state.live_paused);
+        assert!(!rt.state.live_held);
         rt.frame(0.3);
-        assert!(rt.presented("overview/live-paused").is_none());
+        assert!(rt.presented("overview/live-held").is_none());
     }
 }

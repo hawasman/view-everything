@@ -63,7 +63,7 @@ pub fn hold_live_at_login(settings: &Settings, login: bool) -> bool {
 /// Starts the Live updates a login start held back, if the helper's Permission is still held
 /// (another client may have revoked it meanwhile).
 pub fn start_live(s: &mut State) {
-    if !end_live_pause(s) {
+    if !end_live_hold(s) {
         return;
     }
     if let Some(engine) = &s.engine
@@ -75,10 +75,10 @@ pub fn start_live(s: &mut State) {
 
 /// Ends a login start's hold on Live updates without starting them (Settings decides now):
 /// whether one was held.
-pub fn end_live_pause(s: &mut State) -> bool {
-    let held = std::mem::replace(&mut s.live_paused, false);
+pub fn end_live_hold(s: &mut State) -> bool {
+    let held = std::mem::replace(&mut s.live_held, false);
     if held {
-        crate::tray::show_live_paused(false);
+        crate::tray::show_live_held(false);
     }
     held
 }

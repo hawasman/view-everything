@@ -170,7 +170,7 @@ fn main() {
         launcher::bind_shortcut(&settings.launcher_shortcut, launcher.clone(), false, move |status| {
             main.update(move |s: &mut State, _| s.settings.shortcut_reported(status));
         });
-        tray::show_live_paused(hold_live);
+        tray::show_live_held(hold_live);
         tray::start(handle.clone(), launcher.clone())
             .inspect_err(|e| eprintln!("No tray icon: {e}"))
             .ok()
@@ -201,7 +201,7 @@ fn main() {
         },
         engine: shared.clone(),
         startup_problems: problems.clone(),
-        live_paused: hold_live,
+        live_held: hold_live,
         ..State::default()
     })
     .run();

@@ -547,7 +547,7 @@ fn set_permission(s: &mut State, kind: Kind, on: bool, tx: &mut Tx) {
     let Some(engine) = s.engine.clone() else { return };
     // Switching Live updates either way ends a login start's hold on them: the switch decides.
     if kind == Kind::LiveHelper {
-        crate::host::end_live_pause(s);
+        crate::host::end_live_hold(s);
     }
     let change = move || -> Result<(), String> {
         if !on {

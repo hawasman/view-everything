@@ -42,7 +42,7 @@ struct Shown {
     /// Proposals waiting for the user.
     waiting: usize,
     /// A login start holds Live updates back.
-    live_paused: bool,
+    live_held: bool,
 }
 
 fn action(id: &str, label: String, enabled: bool) -> TrayItem {
@@ -70,8 +70,8 @@ fn menu(shown: &Shown) -> Vec<TrayItem> {
         action(LAUNCHER, "Launcher".into(), true),
         action(SYNC_NOW, "Sync now".into(), true),
     ];
-    if shown.live_paused {
-        menu.push(action(START_LIVE, "Live updates paused: Start".into(), true));
+    if shown.live_held {
+        menu.push(action(START_LIVE, "Start Live updates".into(), true));
     }
     if !shown.tasks.is_empty() {
         menu.push(TrayItem::Separator);
@@ -124,8 +124,8 @@ pub fn show_work(tasks: Vec<String>, paused: bool, waiting: usize) {
 }
 
 /// Shows whether a login start holds Live updates back (Start in the menu).
-pub fn show_live_paused(paused: bool) {
-    show(|s| s.live_paused = paused);
+pub fn show_live_held(held: bool) {
+    show(|s| s.live_held = held);
 }
 
 /// The app icon as `side` x `side` RGBA pixels, alpha not premultiplied.
@@ -178,7 +178,7 @@ fn on_event(event: TrayEvent, app: &AppHandle<State>, launcher: &AppHandle<Launc
 }
 
 /// The tray icon, or why there is none (no tray host, a headless run). The caller keeps it; the
-/// menu follows Work ([`show_work`]) and the Live updates hold ([`show_live_paused`]) while it does.
+/// menu follows Work ([`show_work`]) and the Live updates hold ([`show_live_held`]) while it does.
 pub fn start(app: AppHandle<State>, launcher: AppHandle<Launcher>) -> Result<Arc<Tray>, String> {
     let spec = TraySpec::new(ve_ui_model::APP_ID, ve_ui_model::APP_NAME, icon()?)
         .tooltip(ve_ui_model::APP_NAME)
@@ -221,11 +221,11 @@ mod tests {
         assert!(!labels(&menu(&Shown::default())).iter().any(|l| l.contains("Live updates")));
         let long = format!("Sync /home\n{}", "x".repeat(80));
         let held = labels(&menu(&Shown {
-            live_paused: true,
+            live_held: true,
             tasks: vec![long, "Hash Duplicates".into()],
             ..Shown::default()
         }));
-        assert!(held.contains(&"Live updates paused: Start".to_owned()));
+        assert!(held.contains(&"Start Live updates".to_owned()));
         assert!(held.contains(&"Sync /home".to_owned()));
         assert!(held.contains(&"Hash Duplicates".to_owned()));
         assert_eq!(task_text(&"y".repeat(80)).chars().count(), 60);
