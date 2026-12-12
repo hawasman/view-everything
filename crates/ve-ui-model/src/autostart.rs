@@ -1,12 +1,15 @@
 //! Start at login: an XDG autostart entry (Linux), a scheduled task that runs at logon with
-//! highest privileges (Windows) or a LaunchAgent (macOS). The started app gets `--login`.
+//! highest privileges (Windows) or a LaunchAgent (macOS). The started app gets `--hidden`: it
+//! starts in the tray, with no window.
 
 /// The flag a login start carries.
-pub const LOGIN_FLAG: &str = "--login";
+pub const LOGIN_FLAG: &str = "--hidden";
+/// What login entries written before 0.3 pass (the earlier window); still read as a login start.
+pub const OLD_LOGIN_FLAG: &str = "--login";
 
-/// Whether this process was started by the login entry.
+/// Whether this process was started by a login entry.
 pub fn started_at_login() -> bool {
-    std::env::args().any(|a| a == LOGIN_FLAG)
+    std::env::args().any(|a| a == LOGIN_FLAG || a == OLD_LOGIN_FLAG)
 }
 
 /// What a login start runs: the AppImage when running from one (its mount point is temporary),
@@ -90,7 +93,7 @@ mod platform {
         #[test]
         fn the_entry_runs_the_program_with_the_login_flag() {
             let text = entry("/home/me/My Apps/view-everything.AppImage");
-            assert!(text.contains("Exec=\"/home/me/My Apps/view-everything.AppImage\" --login\n"));
+            assert!(text.contains("Exec=\"/home/me/My Apps/view-everything.AppImage\" --hidden\n"));
         }
 
         #[test]
@@ -188,7 +191,7 @@ mod platform {
             assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
             assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
             assert!(xml.contains("<Command>C:\\Apps\\R&amp;D\\view-everything.exe</Command>"));
-            assert!(xml.contains("<Arguments>--login</Arguments>"));
+            assert!(xml.contains("<Arguments>--hidden</Arguments>"));
         }
     }
 }

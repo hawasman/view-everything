@@ -222,7 +222,8 @@ pub fn poll(s: &mut State) -> bool {
     if let Some(snap) = FETCHED.lock().unwrap_or_else(|e| e.into_inner()).take() {
         me.fetching = false;
         if !me.loaded || snap != me.snap {
-            crate::tray::show_work(snap.paused() > 0, snap.pending().count());
+            let tasks = snap.running.iter().map(|t| t.label.clone()).collect();
+            crate::tray::show_work(tasks, snap.paused() > 0, snap.pending().count());
             me.show(snap);
             changed = true;
         }

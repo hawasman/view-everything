@@ -1,4 +1,4 @@
-//! Frame tracing, as ve-app's: with `VE_FRAME_TRACE=<ms>` in the environment, every drawn frame
+//! Frame tracing: with `VE_FRAME_TRACE=<ms>` in the environment, every drawn frame
 //! whose work on the UI thread (`update_ms + encode_ms`, `App::on_frame_encoded`) takes at
 //! least that long prints `frame-trace: <view> took N ms` to stderr, `<view>` being the page
 //! the frame drew. Unset, nothing is timed.

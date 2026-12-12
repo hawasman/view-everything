@@ -3,7 +3,7 @@
 #
 #   crates/ve-ui/snap-all.sh [OUT_DIR] [BINARY]
 #
-# OUT_DIR defaults to target/snaps; BINARY to target/release/view-everything-rune, else the
+# OUT_DIR defaults to target/snaps; BINARY to target/release/view-everything, else the
 # debug one. CI runs it on Linux, Windows and macOS. One scene per page (`--list-scenes`), plus
 # `syncing`, and the Launcher window's scenes (`--window launcher --list-scenes`).
 #
@@ -12,8 +12,8 @@
 set -euo pipefail
 
 out=${1:-target/snaps}
-bin=${2:-target/release/view-everything-rune}
-[[ -x $bin || -n ${2:-} ]] || bin=target/debug/view-everything-rune
+bin=${2:-target/release/view-everything}
+[[ -x $bin || -n ${2:-} ]] || bin=target/debug/view-everything
 limit=${SNAP_TIMEOUT:-120}
 mkdir -p "$out"
 

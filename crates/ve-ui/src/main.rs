@@ -1,11 +1,11 @@
-//! `view-everything-rune`: the View Everything window on Rune (ADR-0018), built beside ve-app
-//! until Cutover (#105). The main window: the shell (title bar with the Query, rail, Inspector,
-//! Timeline dock, status strip) around one page at a time (`pages`), driven by the same command
-//! list as ve-app (`ve_engine::ui`), from its own keys and from `ve ui`; beside it the Launcher
-//! (`launcher`), which the global shortcut, the tray and `--launcher` open.
+//! `view-everything`: the View Everything window on Rune (ADR-0018). The main window: the shell
+//! (title bar with the Query, rail, Inspector, Timeline dock, status strip) around one page at a
+//! time (`pages`), driven by the command list of `ve_engine::ui`, from its own keys and from
+//! `ve ui`; beside it the Launcher (`launcher`), which the global shortcut, the tray and
+//! `--launcher` open.
 //!
-//! `view-everything-rune --snap out.png --tree tree.json --scene browse` draws a page headless,
-//! with no Engine (see `scenes`); `--window launcher --scene launcher` draws the Launcher.
+//! `view-everything --snap out.png --tree tree.json --scene browse` draws a page headless, with
+//! no Engine (see `scenes`); `--window launcher --scene launcher` draws the Launcher.
 
 // Release builds on Windows are GUI apps without a console window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -36,16 +36,22 @@ use ve_ui_model::settings::{self, Settings};
 
 use crate::state::State;
 
-/// Our flag: start with the tray icon only (a login start). The rest go to Rune.
-const HIDDEN: &str = "--hidden";
+/// Our flag: start with the tray icon only (a login start, `autostart::LOGIN_FLAG`). The rest go
+/// to Rune.
+const HIDDEN: &str = ve_ui_model::autostart::LOGIN_FLAG;
 /// Our flag: open the Launcher (the running app's, else this one's once it starts).
 const LAUNCHER: &str = "--launcher";
+/// Our flag: skip asking for administrator rights on Windows (the Volume is then walked, not read
+/// from its Master File Table). Taken, and ignored, elsewhere.
+const NO_ELEVATE: &str = "--no-elevate";
 
 /// The command line: our own flags, and the arguments meant for Rune (`--snap`, `--tree`, ...).
 #[derive(Debug, Default, PartialEq)]
 struct Flags {
     hidden: bool,
     launcher: bool,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    no_elevate: bool,
     rune: Vec<String>,
 }
 
@@ -53,8 +59,10 @@ fn split_args(args: impl IntoIterator<Item = String>) -> Flags {
     let mut flags = Flags::default();
     for a in args {
         match a.as_str() {
-            HIDDEN => flags.hidden = true,
+            // The login entries written before 0.3 pass `--login`.
+            HIDDEN | ve_ui_model::autostart::OLD_LOGIN_FLAG => flags.hidden = true,
             LAUNCHER => flags.launcher = true,
+            NO_ELEVATE => flags.no_elevate = true,
             _ => flags.rune.push(a),
         }
     }
@@ -83,10 +91,18 @@ fn main() {
     // The portal and the window manager match the window to the app's desktop file by this id.
     rune::set_app_id(ve_ui_model::APP_ID);
     let headless = rune::is_headless();
+    #[cfg(windows)]
+    if !headless && !flags.no_elevate && !ve_scan::is_elevated() {
+        // Ok(true): an elevated copy is starting and takes over. Declined or failed: carry on
+        // without elevation and walk the folders instead.
+        if let Ok(true) = ve_scan::relaunch_elevated() {
+            return;
+        }
+    }
     if flags.launcher && !headless {
         ask_running_app_for_launcher();
     }
-    let login = flags.hidden || flags.launcher || ve_ui_model::autostart::started_at_login();
+    let login = flags.hidden || flags.launcher;
 
     let mut problems = Vec::new();
     let listener = if headless {
@@ -128,9 +144,10 @@ fn main() {
     let handle = app.handle();
 
     // A headless run draws its scene: no Engine, no socket, no tray, no shortcut.
+    let hold_live = !headless && host::hold_live_at_login(&settings, flags.hidden);
     let engine = (!headless).then(|| {
         let sampler = host::Sampler::default();
-        let engine = host::start_engine(&settings, categories, sampler.repaint());
+        let engine = host::start_engine(&settings, categories, hold_live, sampler.repaint());
         sampler.run(engine.clone(), handle.clone());
         pages::overview::start(engine.clone(), handle.clone());
         pages::cleaner::start(engine.clone(), handle.clone());
@@ -153,6 +170,7 @@ fn main() {
         launcher::bind_shortcut(&settings.launcher_shortcut, launcher.clone(), false, move |status| {
             main.update(move |s: &mut State, _| s.settings.shortcut_reported(status));
         });
+        tray::show_live_paused(hold_live);
         tray::start(handle.clone(), launcher.clone())
             .inspect_err(|e| eprintln!("No tray icon: {e}"))
             .ok()
@@ -161,8 +179,12 @@ fn main() {
         launcher::toggle(&launcher);
     }
     // Closing the window keeps the app in the tray only when there is a tray to reopen it from.
-    if tray.is_some() && settings.keep_in_tray {
-        app = app.keep_running();
+    // A login start (or `--launcher` with no app running) waits in the tray until the window is
+    // opened; with no tray to wait in, the window opens.
+    if tray.is_some() {
+        if settings.keep_in_tray {
+            app = app.keep_running();
+        }
         if login {
             app = app.windowless();
         }
@@ -179,6 +201,7 @@ fn main() {
         },
         engine: shared.clone(),
         startup_problems: problems.clone(),
+        live_paused: hold_live,
         ..State::default()
     })
     .run();
@@ -207,5 +230,12 @@ mod tests {
                 ..Flags::default()
             }
         );
+    }
+
+    #[test]
+    fn an_old_login_entry_starts_hidden_and_no_elevate_never_reaches_rune() {
+        let flags = split_args(["--login", "--no-elevate"].map(String::from));
+        assert!(flags.hidden && flags.no_elevate);
+        assert!(flags.rune.is_empty());
     }
 }

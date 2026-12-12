@@ -15,9 +15,8 @@
 #
 # Each sandbox has its own D-Bus session, KWin (--virtual), Xwayland display and XDG data
 # folders, so several can run at once and none shares the user's Index. A fresh data folder
-# means the app builds a new Index on start. VE_BIN overrides the binary
-# (default: target/release/view-everything, falling back to target/debug); VE_BIN=rune runs the
-# Rune window, target/release/view-everything-rune (falling back to target/debug); VE_CLI overrides `ve`
+# means the app builds a new Index on start. VE_BIN overrides the binary (default: the Rune
+# window, target/release/view-everything, falling back to target/debug); VE_CLI overrides `ve`
 # for `ui` (default: target/release/ve, falling back to target/debug).
 #
 # Each sandbox runs in its own systemd scope (ve-ui-sandbox-NAME.scope) with a memory cap, so a
@@ -34,13 +33,12 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 BASE=${XDG_RUNTIME_DIR:-/tmp}/ve-ui-sandbox
 
-# VE_BIN=rune names the Rune window's binary (crates/ve-ui); any other value is a path.
+# VE_BIN is a path (a wrapper script works too); unset, the window built from crates/ve-ui.
 resolve_bin() {
-    local bin=${VE_BIN:-} name=view-everything
-    if [[ $bin == rune ]]; then name=view-everything-rune; bin=; fi
+    local bin=${VE_BIN:-}
     if [[ -z $bin ]]; then
-        bin=$ROOT/target/release/$name
-        [[ -x $bin ]] || bin=$ROOT/target/debug/$name
+        bin=$ROOT/target/release/view-everything
+        [[ -x $bin ]] || bin=$ROOT/target/debug/view-everything
     fi
     echo "$bin"
 }
@@ -57,7 +55,7 @@ start() {
     local w=${BASH_REMATCH[1]} h=${BASH_REMATCH[2]}
     for t in kwin_wayland dbus-run-session xdotool spectacle setsid systemd-run systemctl choom; do need "$t"; done
     local bin; bin=$(resolve_bin)
-    [[ -x $bin ]] || die "no binary at $bin; run cargo build -p ve-app or set VE_BIN"
+    [[ -x $bin ]] || die "no binary at $bin; run cargo build -p ve-ui -p ve-cli --release or set VE_BIN"
 
     local d=$BASE/$name
     if [[ -f $d/pid ]] && kill -0 "$(<"$d/pid")" 2>/dev/null; then die "sandbox '$name' is already running"; fi

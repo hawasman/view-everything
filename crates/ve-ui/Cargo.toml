@@ -1,22 +1,28 @@
 [package]
 name = "ve-ui"
-description = "The View Everything window on Rune (ADR-0018), beside ve-app until Cutover (#105)"
+description = "Find files by name and find what is consuming disk space"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
 
 [[bin]]
-name = "view-everything-rune"
+name = "view-everything"
 path = "src/main.rs"
 
 [features]
-# Release builds check GitHub Releases for a newer version (Settings → Updates), as ve-app does.
+# Release builds check GitHub Releases for a newer version (Settings → Updates). Builds another
+# tool updates (the AUR package) turn it off.
 default = ["updater"]
 updater = ["ve-ui-model/updater"]
+# Measuring: VE_BENCH_MOUNT indexes a synthetic Index's Volume only (examples/gen_index.rs);
+# screenshots: VE_VOLUMES keeps only the named Volumes, VE_FAKE_SHARE adds a network share.
+bench = ["ve-engine/bench", "ve-ui-model/bench"]
 
 [dependencies]
 chrono = "0.4.45"
+# Rasterizes the app icon for the tray.
+resvg = { version = "0.46", default-features = false }
 # `tooling` keeps `--snap`, `--tree` and `--scene` in release builds (the UI sandbox and CI run them).
 rune = { git = "https://github.com/anomalyco/rune", rev = "f178aaec3722c77d6d75fb6ad02a2e789c9ab7ff", features = ["tooling"] }
 ve-core = { path = "../ve-core" }
@@ -29,3 +35,7 @@ ve-ui-model = { path = "../ve-ui-model", default-features = false }
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "global_shortcuts"] }
 # Reads the X server's time for the Launcher's X11 activation (`launcher/shortcut.rs`, spike #85).
 x11rb = "0.13"
+
+[build-dependencies]
+# The app icon in the Windows executable (#80).
+embed-resource = "3.0.12"

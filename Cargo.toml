@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/ve-core", "crates/ve-scan", "crates/ve-engine", "crates/ve-app", "crates/ve-ui-model", "crates/ve-cli", "crates/ve-fanotify", "crates/ve-nettrace", "crates/spike-rune", "crates/spike-tray", "crates/spike-treemap", "crates/spike-launcher", "crates/spike-list", "crates/ve-ui"]
+members = ["crates/ve-core", "crates/ve-scan", "crates/ve-engine", "crates/ve-ui-model", "crates/ve-cli", "crates/ve-fanotify", "crates/ve-nettrace", "crates/ve-ui"]
 
 [workspace.package]
-version = "0.3.0-rc.1"
+version = "0.3.0-rc.3"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
@@ -11,7 +11,7 @@ license = "MIT OR Apache-2.0"
 lto = "thin"
 codegen-units = 1
 
-# Release speed with line tables, for samply/perf: cargo build -p ve-app --profile profiling
+# Release speed with line tables, for samply/perf: cargo build -p ve-ui --profile profiling
 [profile.profiling]
 inherits = "release"
 debug = 1
@@ -19,8 +19,8 @@ strip = false
 
 # Rune's own forks, copied from the root Cargo.toml of the pinned Rune rev (Rune's
 # crates/rune/README.md, "Depending on Rune"): Cargo does not inherit a git dependency's
-# [patch.crates-io]. Every entry and every `rune` dependency share one URL and one rev; that rev
-# holds for the Rune Run (#135). Patches to Rune go to the fork HassanHamid201/rune.
+# [patch.crates-io]. Every entry and every `rune` dependency share one URL and one rev
+# (ADR-0011); patches of our own would go to the fork HassanHamid201/rune.
 [patch.crates-io]
 wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "f178aaec3722c77d6d75fb6ad02a2e789c9ab7ff" }
 naga = { git = "https://github.com/anomalyco/rune", rev = "f178aaec3722c77d6d75fb6ad02a2e789c9ab7ff" }

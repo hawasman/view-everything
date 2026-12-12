@@ -33,6 +33,12 @@ pub const SCENES: &[Scene] = &[
         on(s, Page::Overview);
         crate::pages::overview::scene(s);
     }),
+    // A login start that held Live updates back: the Overview offers Start.
+    ("overview-live-paused", |s| {
+        on(s, Page::Overview);
+        crate::pages::overview::scene(s);
+        s.live_paused = true;
+    }),
     ("browse", |s| {
         on(s, Page::Browse);
         crate::pages::browse::scene(s);

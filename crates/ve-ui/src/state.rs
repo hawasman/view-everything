@@ -48,6 +48,9 @@ pub struct State {
     pub work: crate::pages::work::WorkState,
     /// Network's range, reading, tables and dialog.
     pub network: crate::pages::network::NetworkState,
+    /// Live updates were held back at a login start (`host::hold_live_at_login`); the Overview
+    /// and the tray offer Start.
+    pub live_paused: bool,
 }
 
 impl Default for State {
@@ -74,6 +77,7 @@ impl Default for State {
             duplicates: Default::default(),
             work: Default::default(),
             network: Default::default(),
+            live_paused: false,
         }
     }
 }

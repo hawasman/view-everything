@@ -366,7 +366,7 @@ struct State {
     live_traffic: Option<Arc<Traffic>>,
     /// Whether the recorder records: `requested` or `window`.
     recording: bool,
-    /// What [`Perf::set_recording`] asked for (keep-in-tray, or ve-app's open window).
+    /// What [`Perf::set_recording`] asked for (keep-in-tray).
     requested: bool,
     /// A window holds recording on while open, whatever `requested` says ([`Perf::set_window`]).
     window: bool,

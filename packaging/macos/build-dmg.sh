@@ -15,7 +15,7 @@ cd "$root"
 targets=(aarch64-apple-darwin x86_64-apple-darwin)
 for target in "${targets[@]}"; do
     rustup target add "$target" >/dev/null
-    cargo build --release --locked -p ve-app -p ve-cli --target "$target"
+    cargo build --release --locked -p ve-ui -p ve-cli --target "$target"
 done
 
 rm -rf "$work"

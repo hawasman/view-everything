@@ -8,7 +8,9 @@ use ve_engine::ui::Page;
 use ve_ui_model::hotkey::Keys;
 use ve_ui_model::settings::{ThemeChoice, default_duplicate_exclusions};
 
-use super::{EXCLUSIONS_DEBOUNCE, Menu, SettingsPage, commit, save, section, select, set_permission};
+#[cfg(feature = "updater")]
+use super::save;
+use super::{EXCLUSIONS_DEBOUNCE, Menu, SettingsPage, commit, section, select, set_permission};
 use crate::controls;
 use crate::launcher::{Refusal, ShortcutStatus};
 use crate::state::State;
