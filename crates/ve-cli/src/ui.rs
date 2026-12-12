@@ -1,6 +1,7 @@
 //! `ve ui`: drives the running app's window over its socket (see [`ve_engine::ui`]). It opens a
 //! page, sets the Query, selects an Entry, Location, Task or process into the Inspector, moves the
-//! Moment, and prints the window's status. Nothing it does changes data.
+//! Moment, and prints the window's status. Nothing it does changes data except `fixture-traffic`,
+//! which only an app the UI sandbox started answers.
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};

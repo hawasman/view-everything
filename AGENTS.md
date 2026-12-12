@@ -35,7 +35,7 @@ scripts/ui-sandbox.sh stop  NAME                 # always stop when done
 ```
 
 - Pick a NAME no other agent is likely to use; `scripts/ui-sandbox.sh list` shows running sandboxes. Never stop one you did not start.
-- Check a `ui` command with `ui NAME status` where the status says enough (page, Query, what the Inspector shows, open dialogs, errors); take a screenshot to judge how the window looks. `ui` commands never change data: there is no Clean, Trash, Forget or Sync among them.
+- Check a `ui` command with `ui NAME status` where the status says enough (page, Query, what the Inspector shows, open dialogs, errors); take a screenshot to judge how the window looks. `ui` commands never change data: there is no Clean, Trash, Forget or Sync among them (`fixture-traffic` writes fake Traffic, and only an app the sandbox started, which sets `VE_FIXTURES`, answers it).
 - Headless runs (`--snap`, `--tree`) start no Engine, socket or tray: each page has a scene with fixed numbers. The sandbox runs the real Engine. The Launcher's scenes are under `--window launcher --list-scenes`.
 - Before clicking, find the element in the `--tree` of the same page at `--size 1440x900 --scale 1`: its `bounds` (x, y, width, height) are window coordinates, so add the window's position on the sandbox desktop (from a screenshot) to get click coordinates.
 - Screenshots cover the whole sandbox desktop at 1:1, so screenshot pixels are click coordinates. `start NAME 1920x1200` changes the size; the window opens at 1440x900.

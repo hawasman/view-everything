@@ -21,7 +21,7 @@
 //! Proposal methods `proposals.list`, `proposals.check`, `proposals.apply` and
 //! `proposals.dismiss` (see [`proposals`]), and `fixture-traffic` (writes a day of fixture
 //! Traffic, [`crate::net::fixture`], into the app's own Timeline and folds Network's marks again;
-//! result: the logs written), for the UI sandbox.
+//! result: the logs written), only in an app started with `VE_FIXTURES` set (the UI sandbox).
 
 mod agents;
 mod proposals;
@@ -495,6 +495,11 @@ fn serve_lines(
 /// Writes a day of fixture Traffic ending now into the app's own Timeline and folds Network's
 /// marks again, as its minutes are older than those the app already folded.
 fn answer_fixture_traffic(out: &mut impl Write, id: &Value, engine: &Engine) -> io::Result<()> {
+    // Fake Traffic stays on disk: only an app the UI sandbox started (which sets VE_FIXTURES)
+    // writes it, never the user's own app asked by a bare `ve ui`.
+    if std::env::var_os("VE_FIXTURES").is_none() {
+        return send(out, &json!({ "id": id, "error": "fixture Traffic is only written by an app the UI sandbox started" }));
+    }
     let now = chrono::Utc::now().timestamp();
     let reply = match engine.perf.import_minutes(&crate::net::fixture::minutes(now)) {
         Ok(logs) => {

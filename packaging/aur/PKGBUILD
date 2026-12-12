@@ -21,7 +21,7 @@ sha256sums=('SKIP')
 
 pkgver() {
   cd "$pkgname"
-  printf '%s.r%s.g%s' "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)" \
+  printf '%s.r%s.g%s' "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1 | tr - _)" \
     "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 

@@ -37,7 +37,7 @@ Idle RSS with an empty Index, recorded and not gating ([#86](https://github.com/
 
 ## Consequences
 
-- **The patch is workspace-wide** ([#135 decision](https://github.com/hawasman/view-everything/issues/135#issuecomment-7620857992)). Until Cutover, ve-app's gpui-kit stack also resolves `wgpu-hal` and `naga` through Rune's forks. Accepted: a separate workspace for the Rune crates would only move the problem to `ve-ui` and double the builds. ve-app's code stays unchanged; `main` is not affected until the `rune` epic lands.
+- **The patch is workspace-wide** ([#135 decision](https://github.com/hawasman/view-everything/issues/135#issuecomment-7620857992)). Until Cutover deleted it, ve-app's gpui-kit stack also resolved `wgpu-hal` and `naga` through Rune's forks. Accepted then: a separate workspace for the Rune crates would only have moved the problem to `ve-ui` and doubled the builds.
 - **The fork rule.** When Rune is in the way: (1) work around it in our code if that is local and under about a day, with a comment naming the Rune limitation; (2) otherwise patch the fork [`HassanHamid201/rune`](https://github.com/HassanHamid201/rune) on a branch from the pinned rev, point every Rune entry at the fork's one rev, and file the patch upstream; (3) never move the rev for upstream fixes in the middle of a Run. Rebasing the fork is a ticket of its own, between Runs. The rev and the `[patch.crates-io]` entries change together.
 - **Platforms:** Linux is proven in the sandbox. Windows and macOS are compiled and headless-snapshot-tested in CI.
 - Release builds are larger and slower: spike-rune with the engine is 66 MB (57 MB stripped) and its release build took about 9 minutes on 8 jobs.

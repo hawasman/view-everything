@@ -211,21 +211,15 @@ impl Table {
         self.order.rows.len()
     }
 
-    // For the pages that list (Waves 5-7); the tests use it now.
-    #[allow(dead_code)]
     pub fn selection(&self) -> &Selection {
         &self.sel
     }
 
-    // For the pages that list (Waves 5-7); the tests use it now.
-    #[allow(dead_code)]
     pub fn sort(&self) -> Option<Sort> {
         self.sort
     }
 
     /// The ids of the selected rows, in display order.
-    // For the pages that list (Waves 5-7); the tests use it now.
-    #[allow(dead_code)]
     pub fn selected_ids(&self) -> impl Iterator<Item = u32> + '_ {
         self.order.rows.iter().copied().filter(|&id| self.sel.is_selected(id))
     }

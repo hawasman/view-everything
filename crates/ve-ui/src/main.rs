@@ -23,12 +23,10 @@ mod scenes;
 mod shell;
 mod state;
 mod table;
-// The tokens and parts every page draws with; pages that later Waves add use the rest.
-#[allow(dead_code)]
+// The tokens and parts every page draws with.
 mod theme;
 mod trace;
 mod tray;
-#[allow(dead_code)]
 mod widgets;
 
 use rune::{App, AppSpec, WindowOptions};

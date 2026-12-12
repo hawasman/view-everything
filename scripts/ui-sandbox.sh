@@ -145,7 +145,7 @@ EOF
     # to wayland-0 in the shared XDG_RUNTIME_DIR, the user's real desktop.
     WAYLAND_DISPLAY=wayland-ve-$name \
     XDG_CONFIG_HOME=$d/xdg/config XDG_DATA_HOME=$d/xdg/data XDG_CACHE_HOME=$d/xdg/cache XDG_STATE_HOME=$d/xdg/state \
-    VE_SOCKET=$d/run/engine.sock \
+    VE_SOCKET=$d/run/engine.sock VE_FIXTURES=1 \
     KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 \
         systemd-run --user --scope --quiet --collect --unit="ve-ui-sandbox-$name" \
             -p MemoryHigh="${VE_SANDBOX_MEMORY_HIGH:-1536M}" -p MemoryMax="${VE_SANDBOX_MEMORY_MAX:-2G}" \
