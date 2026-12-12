@@ -498,7 +498,10 @@ fn answer_fixture_traffic(out: &mut impl Write, id: &Value, engine: &Engine) -> 
     // Fake Traffic stays on disk: only an app the UI sandbox started (which sets VE_FIXTURES)
     // writes it, never the user's own app asked by a bare `ve ui`.
     if std::env::var_os("VE_FIXTURES").is_none() {
-        return send(out, &json!({ "id": id, "error": "fixture Traffic is only written by an app the UI sandbox started" }));
+        return send(
+            out,
+            &json!({ "id": id, "error": "fixture Traffic is only written by an app the UI sandbox started" }),
+        );
     }
     let now = chrono::Utc::now().timestamp();
     let reply = match engine.perf.import_minutes(&crate::net::fixture::minutes(now)) {
