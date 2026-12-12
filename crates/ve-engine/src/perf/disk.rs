@@ -400,6 +400,30 @@ impl Folder {
     }
 }
 
+/// Writes `minutes` (oldest first) into Timeline folder `dir` (made if missing) as new logs of
+/// rollups, one per day as the recorder writes them, each named after its first minute (later
+/// if that name is taken), and returns the logs written. For rollups from elsewhere: the
+/// recorder's own go through [`Folder::write_minute`].
+pub(crate) fn import(dir: &Path, minutes: &[Minute]) -> std::io::Result<Vec<PathBuf>> {
+    fs::create_dir_all(dir)?;
+    let mut written = Vec::new();
+    for day in minutes.chunk_by(|a, b| start_of(a.time, DAY) == start_of(b.time, DAY)) {
+        let mut time = day[0].time;
+        let mut path = dir.join(format!("{MINUTES}{time}{SUFFIX}"));
+        while path.exists() {
+            time += 1;
+            path = dir.join(format!("{MINUTES}{time}{SUFFIX}"));
+        }
+        let mut log = GzEncoder::new(Vec::new(), Compression::default());
+        for m in day {
+            log.write_all(&line(m))?;
+        }
+        fs::write(&path, log.finish()?)?;
+        written.push(path);
+    }
+    Ok(written)
+}
+
 /// The rollups in Timeline folder `dir` from `from` to `to` (inclusive, by minute start),
 /// oldest first.
 pub(crate) fn minutes(dir: &Path, from: i64, to: i64) -> Vec<Minute> {
