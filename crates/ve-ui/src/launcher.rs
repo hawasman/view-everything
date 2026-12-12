@@ -430,8 +430,9 @@ fn view(s: &Launcher, cx: &mut Cx<Launcher>) -> El {
             .scroll(ScrollSpec::default())
             .children(rows(s).iter().enumerate().map(|(ix, r)| row_view(s, ix, r, &p))),
     };
-    let hint = match &s.note {
-        Some(note) => text(note.as_str()).font(theme::SMALL).color(p.warning).truncate(),
+    // Until the desktop confirms the shortcut, the hint says so instead of the keys (#164).
+    let hint = match s.note.clone().or_else(shortcut::hint) {
+        Some(note) => text(note).font(theme::SMALL).color(p.warning).truncate(),
         None => widgets::caption("Enter opens or starts · Shift+Enter shows in Browse · Esc closes", &p),
     };
     col()

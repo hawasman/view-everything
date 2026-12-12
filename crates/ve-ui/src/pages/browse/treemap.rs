@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rune::{Color, Cx, El, LiveRev, PointerEvent, Shape, Tx, canvas_with_live, col, el, memo, row, text};
+use rune::{Color, Cx, El, KeyEvent, LiveRev, PointerEvent, Shape, Tx, canvas_with_live, col, el, memo, row, text};
 use ve_core::{Category, EntryId, OwnerKind};
 use ve_engine::format::{count, size};
 use ve_ui_model::treemap::{
@@ -723,6 +723,10 @@ pub fn view(s: &State, _: &mut Cx<State>, p: &Palette) -> El {
             }
         })
         .on_press(|s: &mut State, _: &mut Tx| select(s))
+        // Takes focus on a click, as a list does, so its keys reach Browse's body: Delete there
+        // moves the selection a click made here to the Trash (#163). It handles none itself.
+        .focusable(true)
+        .on_key(|_: &mut State, _: &KeyEvent, _: &mut Tx| false)
         .on_double_press(|s: &mut State, _: &mut Tx| zoom(s))
         .on_secondary_press(|s: &mut State, at, _| {
             let Some(id) = s

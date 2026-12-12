@@ -290,7 +290,7 @@ pub fn launcher(page: &SettingsPage, p: &Palette) -> El {
         (Some(error), _) => wrapped("settings/shortcut/status", error, p.negative),
         (None, Some(_)) => wrapped("settings/shortcut/status", "Press the new shortcut; Esc keeps the old one", p.muted),
         (None, None) => {
-            let (words, color) = launcher_status(&page.shortcut_status, p);
+            let (words, color) = launcher_status(&page.shortcut_status, &page.settings.launcher_shortcut, p);
             wrapped("settings/shortcut/status", &words, color)
         }
     };
@@ -303,7 +303,30 @@ pub fn launcher(page: &SettingsPage, p: &Palette) -> El {
             "Click the field and press the keys: modifiers and one key, e.g. Ctrl+Alt+Space or Ctrl+Shift+K. Esc keeps the old one.",
             p.muted,
         ))
-        .child(row().w(SHORTCUT_W).child(controls::field_box(field, p)))
+        .child(
+            row()
+                .w_full()
+                .gap(theme::GAP)
+                .center_y()
+                .child(row().w(SHORTCUT_W).child(controls::field_box(field, p)))
+                // Asks the desktop again for the keys it has not confirmed: after its dialog was
+                // declined or closed, or when it never said (#164). Not while it is still asking.
+                .children(
+                    (!matches!(page.shortcut_status, ShortcutStatus::Active(_) | ShortcutStatus::Pending)).then(|| {
+                        widgets::button(
+                            "settings/shortcut/ask-again",
+                            "Ask again",
+                            Kind::Secondary,
+                            false,
+                            p,
+                            |s: &mut State, _: &mut Tx| {
+                                let keys = s.settings.settings.launcher_shortcut.clone();
+                                apply_launcher_shortcut(s, &keys);
+                            },
+                        )
+                    }),
+                ),
+        )
         .child(line);
     section(
         "launcher",
@@ -431,14 +454,18 @@ fn apply_launcher_shortcut(s: &mut State, canonical: &str) {
     });
 }
 
-/// What the Launcher section says about the shortcut, and in which color.
-pub(super) fn launcher_status(status: &ShortcutStatus, p: &Palette) -> (String, rune::Color) {
+/// What the Launcher section says about the shortcut `asked` (as Settings keeps it), and in
+/// which color. Only a binding the desktop confirmed is said to work.
+pub(super) fn launcher_status(status: &ShortcutStatus, asked: &str, p: &Palette) -> (String, rune::Color) {
     let fallback = format!(
         "Open the Launcher from the tray menu, or bind the command `{} --launcher` to a key in your desktop's shortcut settings.",
         env!("CARGO_BIN_NAME")
     );
     match status {
-        ShortcutStatus::Pending => ("Asking the desktop for the shortcut…".to_owned(), p.muted),
+        ShortcutStatus::Pending => (
+            format!("Waiting for your desktop to approve {asked}: answer its shortcut dialog. Until then {asked} does nothing"),
+            p.warning,
+        ),
         ShortcutStatus::Active(trigger) => (format!("{trigger} opens the Launcher from any app"), p.muted),
         ShortcutStatus::Unconfirmed(trigger) => (
             format!(

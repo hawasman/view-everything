@@ -86,7 +86,10 @@ start() {
         printf '1 1 8:99 / /home/%s rw - ext4 /dev/ve-demo rw\n' "$user" >"$d/mountinfo"
         # /home is replaced inside the namespace, so run a copy of the binary kept outside it.
         cp "$bin" "$d/view-everything" && bin=$d/view-everything
-        wrap="unshare -Urm sh -c 'mount -t tmpfs tmpfs /home && mkdir /home/$user && mount --bind $(printf %q "$vol") /home/$user && exec \"\$0\"'"
+        # The mounts need root in the namespace; the app then runs as the real user id again in
+        # a nested one, since D-Bus's EXTERNAL auth refuses a client that claims uid 0 (#164):
+        # without it the app had no session bus (no tray, no portal, no Launcher shortcut).
+        wrap="unshare -Urm sh -c 'mount -t tmpfs tmpfs /home && mkdir /home/$user && mount --bind $(printf %q "$vol") /home/$user && exec unshare -U --map-user=$(id -u) --map-group=$(id -g) \"\$0\"'"
         preload="export HOME=/home/$user"
         cat >"$d/mountinfo-shim.c" <<'CEOF'
 #define _GNU_SOURCE
